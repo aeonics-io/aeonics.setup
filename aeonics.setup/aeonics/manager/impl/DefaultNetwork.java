@@ -579,7 +579,9 @@ public class DefaultNetwork extends Manager<Network>
 						(isClientMode() ? " -OUT-> " : " -IN-> ") + 
 						(b == null || b.getAddress() == null ? "[no-ip]" : b.getAddress() + ":" + b.getPort())
 						: "closed") + ", " +
-					"open at " + createdAt + ", sni '" + sni() + "', read " + localBytesRead + ", write " + localBytesWritten + ", id " + hashCode()
+					"open at " + createdAt + ", sni '" + sni() + "', read " + localBytesRead + ", write " + localBytesWritten + 
+					", last " + lastActivity + ", ttl " + ttl +
+					", id " + hashCode()
 					;
 			} catch(Exception e)
 			{
@@ -587,7 +589,9 @@ public class DefaultNetwork extends Manager<Network>
 					(isSecure() ? "Secure " : "Unsecure ") +
 					(isClientMode() ? "client" : "server") + " connection, " +
 					(active() ? "unsettled" : "closed") + ", " +
-					"open at " + createdAt + ", sni '" + sni() + "', read " + localBytesRead + ", write " + localBytesWritten + ", id " + hashCode()
+					"open at " + createdAt + ", sni '" + sni() + "', read " + localBytesRead + ", write " + localBytesWritten + 
+					", last " + lastActivity + ", ttl " + ttl +
+					", id " + hashCode()
 					;
 			}
 		}
@@ -970,7 +974,9 @@ public class DefaultNetwork extends Manager<Network>
 						(isClientMode() ? " -OUT-> " : " -IN-> ") + 
 						(b == null || b.getAddress() == null ? "[no-ip]" : b.getAddress() + ":" + b.getPort())
 						: "closed") + ", " +
-					"open at " + x.createdAt + ", sni '" + sni() + "', read " + x.localBytesRead + ", write " + x.localBytesWritten + ", id " + hashCode()
+					"open at " + x.createdAt + ", sni '" + sni() + "', read " + x.localBytesRead + ", write " + x.localBytesWritten + 
+					", last " + x.lastActivity + ", ttl " + x.ttl +
+					", id " + hashCode()
 					;
 			} catch(Exception e)
 			{
@@ -978,7 +984,9 @@ public class DefaultNetwork extends Manager<Network>
 					(isSecure() ? "Secure " : "Unsecure ") +
 					(isClientMode() ? "client" : "server") + " connection, " +
 					(active() ? "unsettled" : "closed") + ", " +
-					"open at " + x.createdAt + ", sni '" + sni() + "', read " + x.localBytesRead + ", write " + x.localBytesWritten + ", id " + hashCode()
+					"open at " + x.createdAt + ", sni '" + sni() + "', read " + x.localBytesRead + ", write " + x.localBytesWritten + 
+					", last " + x.lastActivity + ", ttl " + x.ttl +
+					", id " + hashCode()
 					;
 			}
 		}
