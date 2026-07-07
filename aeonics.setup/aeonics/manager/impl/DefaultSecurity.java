@@ -412,8 +412,10 @@ public class DefaultSecurity extends Manager<Security>
 				{
 					if( storage == null ) tokens.remove(token);
 					else storage.remove("token/" + token);
-					return null; 
+					return null;
 				}
+				User.Type u = t.user();
+				if( u != null && !u.active() ) return null;
 				if( reset )
 				{
 					t.reset();
