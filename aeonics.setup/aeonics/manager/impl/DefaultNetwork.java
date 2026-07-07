@@ -1029,9 +1029,9 @@ public class DefaultNetwork extends Manager<Network>
 	private static final Queue<WeakReference<ConnectionImplementation>> cnx = new ConcurrentLinkedQueue<WeakReference<ConnectionImplementation>>();
 	private static final Tracker<Void> connectionTimeoutTracker = new Tracker<Void>("Network Connection Timeout Tracker")
 	{
-		private long max = Manager.of(Config.class).get(Network.class, "timeout").asLong();
 		public long delay()
 		{
+			long max = Math.max(10_000, Manager.of(Config.class).get(Network.class, "timeout").asLong());
 			if( cnx.isEmpty() ) return max;
 			
 			long shortest = max;
@@ -1071,7 +1071,7 @@ public class DefaultNetwork extends Manager<Network>
 				else if( delay < shortest ) shortest = delay;
 			}
 			
-			return Math.max(1, shortest);
+			return Math.max(10, shortest);
 		}
 	};
 			
