@@ -697,7 +697,13 @@ public class DefaultNetwork extends Manager<Network>
 		}
 		
 		AtomicBoolean handshakeComplete = new AtomicBoolean(false);
-		private final ConcurrentLinkedQueue<ByteBuffer> writeBuffer = new ConcurrentLinkedQueue<>();
+		private final ConcurrentLinkedDeque<ByteBuffer> writeBuffer = new ConcurrentLinkedDeque<>();
+
+		/**
+		 * Drains everything that was deferred while the handshake was in progress. Holds {@link #writing} for the
+		 * whole drain so a concurrent {@link #write(ByteBuffer)} cannot slip a later buffer onto the wire in front
+		 * of the ones queued here.
+		 */
 		private void processBufferedWrites()
 		{
 			writing.lock();
@@ -708,7 +714,8 @@ public class DefaultNetwork extends Manager<Network>
 				{
 					out = writeBuffer.poll();
 					if( out == null ) return;
-					write(out);
+					// bypass write() so the queue-ahead check does not push this straight back onto the queue
+					writeNow(out);
 				}
 			} finally { writing.unlock(); }
 		}
@@ -758,16 +765,28 @@ public class DefaultNetwork extends Manager<Network>
 			}
 		}
 		
+		/**
+		 * Returns the encrypted buffer to the shared pool and drops our reference to it. Clearing the field is what
+		 * makes this safe: the pool may hand the buffer to another connection immediately, so a stale reference here
+		 * would let two connections read and write the same 64KB buffer.
+		 */
+		private void releaseEncrypted()
+		{
+			TLS_Buffer buffer = encrypted;
+			encrypted = null;
+			if( buffer != null ) buffer.close();
+		}
+
 		private void read2() throws Exception
 		{
 			// this is step two : we read all data and fill the encrypted buffer
 			// then call read3()
 			// then advertise if we published anything (ready)
-			
+
 			for( byte[] data = source.next(); data != null; data = source.next() )
 			{
 				if( encrypted == null ) encrypted = TLS_BufferPool.poll();
-				
+
 				// maybe we cannot fit all data in the encrypted buffer
 				// so put what we can now. IN ALL CASES, either we can fit all data,
 				// or it will free some space after unwrap and we can fit the remaining data.
@@ -785,16 +804,26 @@ public class DefaultNetwork extends Manager<Network>
 					encrypted.get().flip(); // switch to read mode
 					if( !read3() ) // encrypted gets back as read mode
 					{
-						encrypted.close();
+						releaseEncrypted();
 						return;
 					}
 					encrypted.get().compact(); // switch to write mode
 				} while( partial );
 			}
+
+			// the buffer only has to survive between calls while it holds the head of a TLS record that was split
+			// across reads. Once every record has been consumed it is dead weight, so give it back rather than pin
+			// 64KB per connection for as long as the connection lives.
+			if( encrypted != null && encrypted.get().position() == 0 )
+				releaseEncrypted();
 		}
 		
 		private boolean read3() throws Exception
 		{
+			// handshake() reaching FINISHED calls back in here, and by then the reader may already have handed the
+			// buffer back: there is simply nothing buffered to unwrap yet
+			if( encrypted == null ) return true;
+
 			if( !handshakeComplete.get() )
 			{
 				handshake(encrypted.get());
@@ -875,47 +904,84 @@ public class DefaultNetwork extends Manager<Network>
 		}
 		
 		private final ReentrantLock writing = new ReentrantLock(true);
+
+		/**
+		 * {@inheritDoc}
+		 * <p>Data written before the handshake completes is deferred to {@link #writeBuffer} and flushed later by
+		 * {@link #processBufferedWrites()}. A write is deferred while that queue is still draining too: the handshake
+		 * marks itself complete before the drain is scheduled, so without that check a write landing in the gap would
+		 * overtake the buffers already waiting and the peer would receive the stream out of order.</p>
+		 */
 		public void write(ByteBuffer data)
 		{
 			writing.lock();
-			
+
 			try
 			{
-				while( data.hasRemaining() )
+				if( !handshakeComplete.get() || !writeBuffer.isEmpty() )
 				{
-					if( !handshakeComplete.get() )
-					{
-						writeBuffer.add(data);
-						return;
-					}
-					
-					try
-					{
-						try (TLS_Buffer buffer = TLS_BufferPool.poll() )
-						{
-							ByteBuffer encrypted = buffer.get();
-							SSLEngineResult result = ssl.wrap(data, encrypted);
-							
-							if( result.getStatus() != SSLEngineResult.Status.OK )
-								throw new IllegalStateException("Invalid SSLEngine state in wrap : " + result.getStatus());
-
-							source.write(encrypted.flip());
-							
-							if( result.getHandshakeStatus() != HandshakeStatus.FINISHED && result.getHandshakeStatus() != HandshakeStatus.NOT_HANDSHAKING )
-							{
-								handshakeComplete.set(false);
-								handshake(null);
-								continue;
-							}
-						}
-					}
-					catch(Exception e) { throw new RuntimeException(e); }
+					if( data.hasRemaining() ) writeBuffer.addLast(copyOf(data));
+					return;
 				}
+
+				writeNow(data);
 			}
 			finally
 			{
 				writing.unlock();
 			}
+		}
+
+		/**
+		 * Encrypts and emits the data immediately. The caller must hold {@link #writing} and must have established
+		 * that nothing is queued ahead of this buffer.
+		 * @param data the plain text to encrypt and write
+		 */
+		private void writeNow(ByteBuffer data)
+		{
+			while( data.hasRemaining() )
+			{
+				if( !handshakeComplete.get() )
+				{
+					// a renegotiation started part way through: the rest of this buffer precedes anything already
+					// queued behind it, so it goes back to the front rather than the tail
+					writeBuffer.addFirst(copyOf(data));
+					return;
+				}
+
+				try
+				{
+					try (TLS_Buffer buffer = TLS_BufferPool.poll() )
+					{
+						ByteBuffer encrypted = buffer.get();
+						SSLEngineResult result = ssl.wrap(data, encrypted);
+
+						if( result.getStatus() != SSLEngineResult.Status.OK )
+							throw new IllegalStateException("Invalid SSLEngine state in wrap : " + result.getStatus());
+
+						source.write(encrypted.flip());
+
+						if( result.getHandshakeStatus() != HandshakeStatus.FINISHED && result.getHandshakeStatus() != HandshakeStatus.NOT_HANDSHAKING )
+						{
+							handshakeComplete.set(false);
+							handshake(null);
+							continue;
+						}
+					}
+				}
+				catch(Exception e) { throw new RuntimeException(e); }
+			}
+		}
+
+		/**
+		 * Drains the remaining bytes into a private buffer. {@link Connection#write(ByteBuffer)} is contractually
+		 * synchronous, so the caller may recycle its buffer the moment we return and anything we defer must be a copy.
+		 * @param data the buffer to drain
+		 * @return a new buffer holding the drained bytes, ready to read
+		 */
+		private static ByteBuffer copyOf(ByteBuffer data)
+		{
+			return ByteBuffer.allocate(data.remaining()).put(data).flip();
 		}
 
 		public Callback<Void, Connection> onClose() { return source.onClose(); }
