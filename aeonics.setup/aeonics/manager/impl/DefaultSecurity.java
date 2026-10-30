@@ -47,6 +47,7 @@ import aeonics.manager.Timeout.Tracker;
 import aeonics.template.Parameter;
 import aeonics.template.Template;
 import aeonics.util.Callback;
+import aeonics.util.StringUtils;
 import aeonics.util.Tuples.Tuple;
 
 public class DefaultSecurity extends Manager<Security>
@@ -284,7 +285,9 @@ public class DefaultSecurity extends Manager<Security>
 		{
 			try
 			{
-				byte[] hash = MessageDigest.getInstance("SHA-256").digest((System.nanoTime() + "/" + random.nextLong()).getBytes());
+				// 256 bits drawn directly: hashing a smaller seed would not add entropy
+				byte[] hash = new byte[32];
+				random.nextBytes(hash);
 				return parseBinaryHex(hash);
 			}
 			catch(Exception e)
@@ -369,22 +372,29 @@ public class DefaultSecurity extends Manager<Security>
 		//
 		// =========================================
 
-		private Map<String, Token> tokens = new ConcurrentHashMap<>();
-		
+		/**
+		 * The tokens in use. Without token storage, this is the only copy.
+		 * With a token storage, this is a cache of the tokens recently used on this node.
+		 */
+		private final Map<String, Token> tokens = new ConcurrentHashMap<>();
+
+		private static Storage.Type tokenStorage()
+		{
+			return Registry.of(Storage.class).get(Manager.of(Config.class).get(Security.class, "token.storage").asString());
+		}
+
 		public synchronized Token generateToken(User.Type user, long validity, boolean exclusive, String... scopes)
 		{
-			if( user == null || user == User.ANONYMOUS || user == User.SYSTEM || scopes == null || scopes.length == 0 ) 
+			if( user == null || user == User.ANONYMOUS || user == User.SYSTEM || scopes == null || scopes.length == 0 )
 				throw new IllegalArgumentException();
-			
+
 			try
 			{
 				if( exclusive ) clearTokens(user);
 				Token t = new Token(user, validity, scopes);
-				Storage.Type storage = Registry.of(Storage.class).get(Manager.of(Config.class).get(Security.class, "token.storage").asString());
-				if( storage == null )
-					tokens.put(t.value(), t);
-				else
-					storage.put("token/" + t.value(), t.export());
+				Storage.Type storage = tokenStorage();
+				if( storage != null ) storage.put("token/" + t.value(), t.export());
+				tokens.put(t.value(), t);
 				return t;
 			}
 			catch(Exception e)
@@ -393,34 +403,27 @@ public class DefaultSecurity extends Manager<Security>
 			}
 			return null;
 		}
-		
-		public synchronized Token authenticate(String token, boolean reset)
+
+		public Token authenticate(String token, boolean reset)
 		{
-			if( token == null || token.isBlank() ) return null;
-			
+			if( !StringUtils.isHexa(token, 64) ) return null;
+
 			try
 			{
-				Token t = null;
-				Storage.Type storage = Registry.of(Storage.class).get(Manager.of(Config.class).get(Security.class, "token.storage").asString());
-				if( storage == null )
-					t = tokens.get(token);
-				else if( storage.containsEntry("token/" + token) )
-					t = new Token(storage.getData("token/" + token));
-
+				Storage.Type storage = tokenStorage();
+				Token t = tokens.get(token);
+				if( t == null && storage != null ) t = load(storage, token);
 				if( t == null ) return null;
+
 				if( !t.isValid() )
 				{
-					if( storage == null ) tokens.remove(token);
-					else storage.remove("token/" + token);
+					expire(storage, token);
 					return null;
 				}
 				User.Type u = t.user();
 				if( u != null && !u.active() ) return null;
-				if( reset )
-				{
-					t.reset();
-					if( storage != null ) storage.put("token/" + token, t.export());
-				}
+
+				if( reset ) t.reset();
 				return t;
 			}
 			catch(Exception e)
@@ -429,37 +432,54 @@ public class DefaultSecurity extends Manager<Security>
 			}
 			return null;
 		}
-		
+
+		/**
+		 * Loads a token that is not cached yet. This shares the lock with revocation so that a revoked token cannot be cached again.
+		 */
+		private synchronized Token load(Storage.Type storage, String token)
+		{
+			Token t = tokens.get(token);
+			if( t != null ) return t;
+			if( !storage.containsEntry("token/" + token) ) return null;
+
+			t = new Token(storage.getData("token/" + token));
+			tokens.put(token, t);
+			return t;
+		}
+
+		private synchronized void expire(Storage.Type storage, String token)
+		{
+			tokens.remove(token);
+			if( storage != null ) storage.remove("token/" + token);
+		}
+
 		public synchronized void revokeToken(Token token)
 		{
 			if( token == null ) return;
-			
+
 			try
 			{
-				Storage.Type storage = Registry.of(Storage.class).get(Manager.of(Config.class).get(Security.class, "token.storage").asString());
-				if( storage == null )
-					tokens.remove(token.value());
-				else
-					storage.remove("token/" + token.value());
+				expire(tokenStorage(), token.value());
 			}
 			catch(Exception e)
 			{
 				Manager.of(Logger.class).warning(Security.class, e);
 			}
 		}
-		
+
 		public synchronized void clearTokens(User.Type user)
 		{
 			if( user == null || user == User.ANONYMOUS || user == User.SYSTEM ) return;
-			
+
 			try
 			{
 				String id = user.id();
-				Storage.Type storage = Registry.of(Storage.class).get(Manager.of(Config.class).get(Security.class, "token.storage").asString());
-				
-				if( storage == null ) 
-					tokens.values().removeIf((t) -> { return t.isFor(id) || !t.isValid(); });
-				else
+				Storage.Type storage = tokenStorage();
+
+				for( Token t : new ArrayList<>(tokens.values()) )
+					if( t.isFor(id) || !t.isValid() ) expire(storage, t.value());
+
+				if( storage != null )
 				{
 					for( String token : storage.list("token/") )
 					{
@@ -475,16 +495,16 @@ public class DefaultSecurity extends Manager<Security>
 				Manager.of(Logger.class).warning(Security.class, e);
 			}
 		}
-		
+
 		public synchronized Collection<Token> listTokens(User.Type user)
 		{
 			if( user == null || user == User.ANONYMOUS || user == User.SYSTEM ) return Collections.emptyList();
-			
+
 			try
 			{
 				String id = user.id();
-				Storage.Type storage = Registry.of(Storage.class).get(Manager.of(Config.class).get(Security.class, "token.storage").asString());
-				
+				Storage.Type storage = tokenStorage();
+
 				if( storage == null )
 				{
 					return tokens.values().stream()
@@ -494,6 +514,7 @@ public class DefaultSecurity extends Manager<Security>
 				}
 				else
 				{
+					sync(storage);
 					Collection<Token> tokens = new ArrayList<>();
 					for( String token : storage.list("token/") )
 					{
@@ -511,22 +532,50 @@ public class DefaultSecurity extends Manager<Security>
 				return Collections.emptyList();
 			}
 		}
-		
-		private Tracker<Void> tracker = new Tracker<Void>("Security Token Timeout Tracker") 
+
+		private static long syncInterval()
 		{
-			private long next = 0;
+			return Math.max(1000, Manager.of(Config.class).get(Security.class, "token.sync").asLong());
+		}
+
+		/**
+		 * Writes the tokens reset within the last sync interval to the storage and releases the others from memory.
+		 * Revoked tokens are no longer cached, so they cannot be written back.
+		 */
+		private synchronized void sync(Storage.Type storage)
+		{
+			long since = System.currentTimeMillis() - syncInterval();
+			for( Token t : new ArrayList<>(tokens.values()) )
+			{
+				if( t.notBefore() <= since ) tokens.remove(t.value());
+				else if( t.isValid() ) storage.put("token/" + t.value(), t.export());
+			}
+		}
+
+		private Tracker<Void> tracker = new Tracker<Void>("Security Token Timeout Tracker")
+		{
+			private long nextSync = 0;
+			private long nextExpiry = 0;
 			public long delay()
 			{
-				if( next == 0 || next < System.currentTimeMillis() ) checkNow();
-				return next - System.currentTimeMillis();
+				long now = System.currentTimeMillis();
+				Storage.Type storage = tokenStorage();
+
+				if( storage != null && now >= nextSync )
+				{
+					try { sync(storage); }
+					catch(Exception e) { Manager.of(Logger.class).warning(Security.class, e); }
+					nextSync = now + syncInterval();
+				}
+				if( now >= nextExpiry ) checkExpiry(storage, now);
+
+				return (storage == null ? nextExpiry : Math.min(nextSync, nextExpiry)) - now;
 			}
-			
-			private void checkNow()
+
+			private void checkExpiry(Storage.Type storage, long now)
 			{
-				final Long now = System.currentTimeMillis();
 				AtomicLong min = new AtomicLong(300_000);
-				Storage.Type storage = Registry.of(Storage.class).get(Manager.of(Config.class).get(Security.class, "token.storage").asString());
-				
+
 				if( storage == null )
 				{
 					tokens.values().removeIf((t) ->
@@ -538,20 +587,41 @@ public class DefaultSecurity extends Manager<Security>
 				}
 				else
 				{
-					for( String token : storage.list("token/") )
+					synchronized(Implementation.this)
 					{
-						Data m = storage.getData(token);
-						if( m == null || m.isEmpty() ) continue;
-						Token t = new Token(m);
-						if( !t.isValid() ) storage.remove(token);
-						else min.set(Math.min(min.get(), t.notAfter() - now));
+						for( String token : storage.list("token/") )
+						{
+							try
+							{
+								Data m = storage.getData(token);
+								if( m == null || m.isEmpty() ) continue;
+								Token t = new Token(m);
+								// the cached copy holds the latest reset
+								Token cached = tokens.get(t.value());
+								if( cached != null ) t = cached;
+								if( !t.isValid() ) expire(storage, t.value());
+								else min.set(Math.min(min.get(), t.notAfter() - now));
+							}
+							catch(Exception e) { Manager.of(Logger.class).warning(Security.class, e); }
+						}
 					}
 				}
 
 				if( min.get() <= 0 ) min.set(300_000);
-				next = now + min.get();
+				nextExpiry = now + min.get();
 			}
 		};
+
+		/**
+		 * Writes pending token activity before the node stops
+		 */
+		private void flush()
+		{
+			Storage.Type storage = tokenStorage();
+			if( storage == null ) return;
+			try { sync(storage); }
+			catch(Exception e) { Manager.of(Logger.class).warning(Security.class, e); }
+		}
 
 		private final Tracker<Void> throttleTracker = new Tracker<Void>("Security Auth Throttle Tracker")
 		{
@@ -607,6 +677,13 @@ public class DefaultSecurity extends Manager<Security>
 				.format(Parameter.Format.TEXT)
 				.optional(true)
 				.defaultValue(() -> Data.empty()))
+			.config(Security.class, new Parameter("token.sync")
+				.summary("Token sync interval")
+				.description("The interval in milliseconds at which the token activity is written to the token storage and the tokens unused since the previous interval are released from memory.")
+				.format(Parameter.Format.NUMBER)
+				.rule(Parameter.Rule.DIGIT)
+				.optional(true)
+				.defaultValue(30_000))
 			.config(Security.class, new Parameter("hash.rounds")
 				.summary("Hash iteration count")
 				.description("The number of PBKDF2 iterations for password hashing. Higher values increase brute-force resistance but consume more CPU. Minimum: 10000 for constrained devices, recommended: 600000 for dedicated servers.")
@@ -624,6 +701,8 @@ public class DefaultSecurity extends Manager<Security>
 				else
 					Manager.of(Logger.class).warning(Security.class, "No hash pepper configured. Set AEONICS_SECURITY_HASH_PEPPER for production use.");
 				
+				Lifecycle.before(Lifecycle.Phase.SHUTDOWN, ((Implementation)instance)::flush);
+
 				if( Manager.of(Lifecycle.class).phase() == Lifecycle.Phase.RUN )
 				{
 					Manager.of(Timeout.class).watch(((Implementation)instance).tracker);
