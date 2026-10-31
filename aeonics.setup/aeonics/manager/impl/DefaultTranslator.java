@@ -43,7 +43,7 @@ public class DefaultTranslator extends Manager<Translator>
 			if( language == null || language.length() != 2 ) language = language();
 			if( !cache.containsKey(language) ) preload(language);
 			
-			return cache.get("language").asString(key);
+			return cache.get(language).asString(key);
 		}
 
 		public void set(String key, String text, String language)
@@ -52,7 +52,7 @@ public class DefaultTranslator extends Manager<Translator>
 			if( language == null || language.length() != 2 ) language = language();
 			if( !cache.containsKey(language) ) preload(language);
 			
-			cache.get("language").put(key, text);
+			cache.get(language).put(key, text);
 		}
 		
 		public void clear(String language)
