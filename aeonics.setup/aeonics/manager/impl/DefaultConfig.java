@@ -34,7 +34,29 @@ public class DefaultConfig extends Manager<Config>
 				Tuple<Data, Tuple<Callback<Tuple<String, Data>, Config>, Parameter>> value = store.get(key);
 				if( value == null )
 					store.put(key, new Tuple<>(parameter.defaultValue(), new Tuple<>(null, parameter)));
-				else value.b.b = parameter;
+				else
+				{
+					value.b.b = parameter;
+					
+					// a value set before the declaration (environment, system properties) must follow the declared rules
+					if( value.a != null )
+					{
+						Data data = value.a;
+						if( parameter.format().equals(Parameter.Format.JSON) && data.isString() )
+						{
+							try { data = Json.decode(data.asString()); }
+							catch(Exception e) { /* refused below */ }
+						}
+						
+						if( parameter.validate(data) ) value.a = data;
+						else
+						{
+							Manager.of(Logger.class).severe(Config.class, "Invalid value for parameter {}: the default value is used instead", key);
+							value.a = parameter.defaultValue();
+							if( value.b.a != null ) value.b.a.trigger(Tuple.of(key, value.a));
+						}
+					}
+				}
 			}
 		}
 		

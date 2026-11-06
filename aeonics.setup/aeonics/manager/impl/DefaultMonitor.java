@@ -20,6 +20,8 @@ import aeonics.template.Channel;
 import aeonics.template.Factory;
 import aeonics.template.Parameter;
 import aeonics.template.Template;
+import aeonics.util.Snapshotable.SnapshotMode;
+import aeonics.util.StringUtils;
 
 public class DefaultMonitor extends Manager<Monitor>
 {
@@ -38,11 +40,13 @@ public class DefaultMonitor extends Manager<Monitor>
 			.summary("Probes")
 			.description("System probes"))
 		.summary("Monitoring")
-		.description("This origin entity collects monioring metrics at the interval defined by the monitor manager and feeds them as data in the system.")
-		.create(Data.map().put("id", "10000000-2000000000000000")
-			.put("parameters", Data.map().put("rule", "RRULE:FREQ=SECONDLY;INTERVAL=" + (Manager.of(Config.class).get(Monitor.class, "window").asLong() / 1000))))
+		.description("This origin entity collects monitoring metrics at the interval defined by the monitor manager and feeds them as data in the system.")
+		// the recurrence follows the window setting: it is set once the setting is declared (see config)
+		.create(Data.map().put("id", "10000000-2000000000000000"))
 		.name("Metrics Collector")
-		.internal(true);
+		.internal(true)
+		// built by this manager, never restored from a snapshot
+		.snapshotMode(SnapshotMode.NONE);
 	
 	static
 	{
@@ -236,8 +240,8 @@ public class DefaultMonitor extends Manager<Monitor>
 			{
 				try
 				{
-					Factory.update(origin, Data.map().put("rule", "RRULE:FREQ=SECONDLY;INTERVAL=" + (value.asLong() / 1000)));
-					window = value.asInt();
+					Factory.update(origin, Data.map().put("parameters", Data.map().put("rule", "RRULE:FREQ=SECONDLY;INTERVAL=" + (value.asLong() / 1000))));
+					window = value.asLong();
 				}
 				catch(Exception e) { Manager.of(Logger.class).severe(Monitor.class, "Could not set monitor window to {}. Current value {} is unchanged.", value, window); }
 			}
@@ -261,8 +265,9 @@ public class DefaultMonitor extends Manager<Monitor>
 				+ "and include a \"" + Implementation.COUNT + "\" property for the number of occurences and a \"" + Implementation.TOTAL + "\" property for the accumulated value.")
 			.config(Monitor.class, new Parameter("window")
 				.summary("Time window")
-				.description("The amount of time in milliseconds to keep track of metrics and then reset to 0. If this value is modified, the window will be applied after the end of the current window.")
-				.rule(Parameter.Rule.DIGIT)
+				.description("The amount of time in milliseconds to keep track of metrics and then reset to 0, at least 1000 (the metrics are collected every whole second of the window). "
+					+ "If this value is modified, the window will be applied after the end of the current window.")
+				.rule((String value) -> StringUtils.isDigit(value) && value.length() <= 18 && Long.parseLong(value) >= 1000)
 				.format(Parameter.Format.NUMBER)
 				.optional(true)
 				.defaultValue(60_000))
