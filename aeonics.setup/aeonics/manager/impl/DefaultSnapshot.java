@@ -297,9 +297,10 @@ public class DefaultSnapshot extends Manager<Snapshot>
 			.description("Manages system snapshots in a specified local directory and stores data as separate JSON files for each plugin.")
 			.config(Snapshot.class, new Parameter("path")
 				.summary("Snapshot folder path")
-				.description("The path to the snapshot folder")
+				.description("The path to the snapshot folder. It is required: an empty or blank path is refused.")
 				.format(Parameter.Format.TEXT)
-				.optional(true)
+				.min(1)
+				.rule(Parameter.Rule.NOT_BLANK)
 				.defaultValue("snapshots"));
 	}
 }
