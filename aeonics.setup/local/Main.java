@@ -447,6 +447,7 @@ public class Main extends Plugin
 						.description(entry.asString("description"))
 						.summary(entry.asString("summary"));
 				}
+				catch(IllegalArgumentException e) { Manager.of(Logger.class).warning(Snapshot.class, "Configuration value not restored, {}: the current value is kept", e.getMessage()); }
 				catch(Exception e) { Manager.of(Logger.class).config(Snapshot.class, e); }
 			});
 		}
