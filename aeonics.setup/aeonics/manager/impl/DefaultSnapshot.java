@@ -54,7 +54,7 @@ public class DefaultSnapshot extends Manager<Snapshot>
 		
 		public Task<String> create(String suffix)
 		{
-			requireStore();
+			Storage.Type store = requireStore();
 			
 			if( suffix == null ) suffix = "";
 			suffix = suffix.replaceAll("[^a-zA-Z0-9]", "");
@@ -116,7 +116,7 @@ public class DefaultSnapshot extends Manager<Snapshot>
 
 		public Task<Void> restore(String snapshot) 
 		{
-			requireStore();
+			Storage.Type store = requireStore();
 			if( !list().contains(snapshot) )
 				throw new IllegalArgumentException("Invalid snapshot " + snapshot);
 			
@@ -174,6 +174,7 @@ public class DefaultSnapshot extends Manager<Snapshot>
 		{
 			// without a store there is no snapshot: the queries (list, exists, latest) answer so, and the system
 			// runs without snapshots, while the operations on snapshot content are refused
+			Storage.Type store = this.store;
 			if( store == null ) return Collections.emptyList();
 			return store.tree("").stream()
 				.filter((s) -> s.endsWith("/"))
@@ -183,7 +184,7 @@ public class DefaultSnapshot extends Manager<Snapshot>
 
 		public void remove(String snapshot)
 		{
-			requireStore();
+			Storage.Type store = requireStore();
 			// only an existing snapshot is removed: anything else (blank, a path inside a snapshot or resolving to the
 			// snapshot folder itself) would be normalized by the store and remove one file or every snapshot
 			if( snapshot == null || !list().contains(snapshot) )
@@ -193,13 +194,14 @@ public class DefaultSnapshot extends Manager<Snapshot>
 
 		public boolean exists(String snapshot) 
 		{
+			Storage.Type store = this.store;
 			if( store == null || snapshot == null ) return false;
 			return store.tree("").contains(snapshot + (snapshot.endsWith("/") ? "" : "/"));
 		}
 		
 		public void upload(byte[] snapshot)
 		{
-			requireStore();
+			Storage.Type store = requireStore();
 			try( ByteArrayInputStream bais = new ByteArrayInputStream(snapshot) )
 			{
 				String snapshotName = null;
@@ -248,7 +250,7 @@ public class DefaultSnapshot extends Manager<Snapshot>
 		
 		public byte[] download(String name)
 		{
-			requireStore();
+			Storage.Type store = requireStore();
 			if( !exists(name) ) throw new IllegalArgumentException("Invalid snapshot " + name);
 			
 			ByteArrayOutputStream file = new ByteArrayOutputStream();
@@ -269,6 +271,7 @@ public class DefaultSnapshot extends Manager<Snapshot>
 
 		public String latest() 
 		{
+			Storage.Type store = this.store;
 			if( store == null ) return null;
 			
 			return store.tree("").stream()
@@ -279,17 +282,21 @@ public class DefaultSnapshot extends Manager<Snapshot>
 				.orElse(null);
 		}
 		
-		private Storage.Type store = null; 
+		/** the snapshot store, null when it could not be set up; read once per operation, a reconfiguration may replace it */
+		private volatile Storage.Type store = null; 
 		
 		/**
 		 * Ensures that the snapshot store is available. Without it (no file storage template, or a snapshot folder that
 		 * could not be set up), every operation that reads or writes snapshot content is refused with a clear state error.
+		 * @return the snapshot store
 		 * @throws IllegalStateException if the snapshot store is not available
 		 */
-		private void requireStore()
+		private Storage.Type requireStore()
 		{
+			Storage.Type store = this.store;
 			if( store == null )
 				throw new IllegalStateException("The snapshot store is not available: the snapshot folder could not be set up");
+			return store;
 		}
 		
 		public void config(String key, Data value)

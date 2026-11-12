@@ -25,7 +25,7 @@ public class DefaultTranslator extends Manager<Translator>
 {
 	private static class Implementation extends Translator
 	{
-		private String language = "en";
+		private volatile String language = "en";
 		
 		/**
 		 * Checks a language code: two lowercase ASCII letters, or null for the default language.
@@ -65,6 +65,12 @@ public class DefaultTranslator extends Manager<Translator>
 			// a missing translation has no fallback to another language
 			Manager.of(Logger.class).info(Translator.class, "Missing translation of key {} in language {}", key, language);
 			return "";
+		}
+
+		public void set(Data keys, String language)
+		{
+			// the language is checked even when there is nothing to set
+			super.set(keys, code(language));
 		}
 
 		public void set(String key, String text, String language)
@@ -169,7 +175,7 @@ public class DefaultTranslator extends Manager<Translator>
 				.defaultValue("en"))
 			.add(new Parameter("folder")
 				.summary("Resource folder")
-				.description("The name of the folder from which translations can be loaded. That folder should contain one subfolder per language, named after its two lowercase letters language code; every JSON file in it, nested subfolders included, is loaded.")
+				.description("The name of the folder from which translations can be loaded. That folder should contain one subfolder per language, named after its two lowercase letters language code.")
 				.format(Parameter.Format.TEXT)
 				.optional(true)
 				.defaultValue("translations"))
