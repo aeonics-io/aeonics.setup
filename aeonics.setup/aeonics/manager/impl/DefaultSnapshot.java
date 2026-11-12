@@ -195,8 +195,10 @@ public class DefaultSnapshot extends Manager<Snapshot>
 		public boolean exists(String snapshot) 
 		{
 			Storage.Type store = this.store;
+			// only an exact snapshot name, one entry of the list, exists: a trailing slash or a path inside or around a
+			// snapshot would be normalized by the store and name something else
 			if( store == null || snapshot == null ) return false;
-			return store.tree("").contains(snapshot + (snapshot.endsWith("/") ? "" : "/"));
+			return list().contains(snapshot);
 		}
 		
 		public void upload(byte[] snapshot)

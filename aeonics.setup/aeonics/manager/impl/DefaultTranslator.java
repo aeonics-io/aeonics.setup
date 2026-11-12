@@ -28,9 +28,9 @@ public class DefaultTranslator extends Manager<Translator>
 		private volatile String language = "en";
 		
 		/**
-		 * Checks a language code: two lowercase ASCII letters, or null for the default language.
+		 * Checks a language code: two lowercase ASCII letters, or null for the current language.
 		 * @param language the language code, or null
-		 * @return the language code, the default language for null
+		 * @return the language code, the current language for null
 		 * @throws IllegalArgumentException if the code is not two lowercase ASCII letters
 		 */
 		private String code(String language)
@@ -40,9 +40,19 @@ public class DefaultTranslator extends Manager<Translator>
 			return language;
 		}
 		
+		/**
+		 * Sets the current language. Null resets it to the default language of this translator: the value of its
+		 * {@code default} parameter when it is a valid language code, otherwise "en".
+		 * @param language the language code, or null for the default language of this translator
+		 * @throws IllegalArgumentException if the code is not null nor two lowercase ASCII letters
+		 */
 		public void language(String language)
 		{
-			if( language == null ) language = "en";
+			if( language == null )
+			{
+				String fallback = valueOf("default").asString();
+				language = fallback != null && fallback.matches("^[a-z]{2}$") ? fallback : "en";
+			}
 			this.language = code(language);
 		}
 		public String language() { return this.language; }
@@ -167,7 +177,7 @@ public class DefaultTranslator extends Manager<Translator>
 				+ "Manually set entries will be available but will not be persisted.")
 			.add(new Parameter("default")
 				.summary("Default language")
-				.description("The default language of the translator. It should be a ISO-639 (2 letter) language code.")
+				.description("The default language of the translator: an ISO-639 language code, two lowercase letters a-z.")
 				.format(Parameter.Format.TEXT)
 				.optional(true)
 				.min(2).max(2)
