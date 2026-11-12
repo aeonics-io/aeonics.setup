@@ -54,7 +54,7 @@ public class DefaultSnapshot extends Manager<Snapshot>
 		
 		public Task<String> create(String suffix)
 		{
-			if( store == null ) throw new IllegalStateException("Underlying storage is not set");
+			requireStore();
 			
 			if( suffix == null ) suffix = "";
 			suffix = suffix.replaceAll("[^a-zA-Z0-9]", "");
@@ -75,43 +75,48 @@ public class DefaultSnapshot extends Manager<Snapshot>
 			
 			return Manager.of(Executor.class).background(() ->
 			{
-				Thread.currentThread().setName(Thread.currentThread().getName() + " :: Snapshot");
-				
-				Data all = Data.map();
-				for( Consumer<Data> handler : createCallback )
+				Thread thread = Thread.currentThread();
+				String threadName = thread.getName();
+				thread.setName(threadName + " :: Snapshot");
+				try
 				{
-					try
+					Data all = Data.map();
+					for( Consumer<Data> handler : createCallback )
 					{
-						if( !(handler instanceof ModuleAwareBiConsumer) )
-							throw new IllegalStateException("Invalid snapshot restore handler");
-						
-						String module = ((ModuleAwareBiConsumer)handler).origin().getModule().getName();
-						Data data = all.get(module);
-						if( !data.isMap() )
+						try
 						{
-							data = Data.map();
-							all.put(module, data);
+							if( !(handler instanceof ModuleAwareBiConsumer) )
+								throw new IllegalStateException("Invalid snapshot restore handler");
+							
+							String module = ((ModuleAwareBiConsumer)handler).origin().getModule().getName();
+							Data data = all.get(module);
+							if( !data.isMap() )
+							{
+								data = Data.map();
+								all.put(module, data);
+							}
+							
+							localSnapshot(handler, data);
 						}
-						
-						localSnapshot(handler, data);
+						catch(Exception e)
+						{
+							Manager.of(Logger.class).warning(Snapshot.class, e);
+						}
 					}
-					catch(Exception e)
-					{
-						Manager.of(Logger.class).warning(Snapshot.class, e);
-					}
+					
+					for( Map.Entry<String, Data> files : all.entrySet() )
+						store.put(name + "/" + files.getKey() + ".json", files.getValue());
+					
+					long end = System.currentTimeMillis();
+					Manager.of(Logger.class).fine(Snapshot.class, "Snapshot creation completed in " + (end-start) + "ms");
 				}
-				
-				for( Map.Entry<String, Data> files : all.entrySet() )
-					store.put(name + "/" + files.getKey() + ".json", files.getValue());
-				
-				long end = System.currentTimeMillis();
-				Manager.of(Logger.class).fine(Snapshot.class, "Snapshot creation completed in " + (end-start) + "ms");
+				finally { thread.setName(threadName); }
 			}).then(() -> name);
 		}
 
 		public Task<Void> restore(String snapshot) 
 		{
-			if( store == null ) throw new IllegalStateException("Underlying storage is not set");
+			requireStore();
 			if( !list().contains(snapshot) )
 				throw new IllegalArgumentException("Invalid snapshot " + snapshot);
 			
@@ -127,41 +132,48 @@ public class DefaultSnapshot extends Manager<Snapshot>
 			
 			return Manager.of(Executor.class).background(() ->
 			{
-				Thread.currentThread().setName(Thread.currentThread().getName() + " :: Restore");
-				
-				Data all = Data.map();
-				for( Consumer<Data> handler : restoreCallback )
+				Thread thread = Thread.currentThread();
+				String threadName = thread.getName();
+				thread.setName(threadName + " :: Restore");
+				try
 				{
-					try
+					Data all = Data.map();
+					for( Consumer<Data> handler : restoreCallback )
 					{
-						if( !(handler instanceof ModuleAwareBiConsumer) )
-							throw new IllegalStateException("Invalid snapshot restore handler");
-						
-						String module = ((ModuleAwareBiConsumer)handler).origin().getModule().getName();
-						if( !files.contains(module + ".json") ) continue;
-						Data data = all.get(module);
-						if( !data.isMap() )
+						try
 						{
-							data = store.getData(snapshot + "/" + module + ".json");
-							all.put(module, data);
+							if( !(handler instanceof ModuleAwareBiConsumer) )
+								throw new IllegalStateException("Invalid snapshot restore handler");
+							
+							String module = ((ModuleAwareBiConsumer)handler).origin().getModule().getName();
+							if( !files.contains(module + ".json") ) continue;
+							Data data = all.get(module);
+							if( !data.isMap() )
+							{
+								data = store.getData(snapshot + "/" + module + ".json");
+								all.put(module, data);
+							}
+							
+							localRestore(handler, data);
 						}
-						
-						localRestore(handler, data);
+						catch(Exception e)
+						{
+							Manager.of(Logger.class).warning(Snapshot.class, e);
+						}
 					}
-					catch(Exception e)
-					{
-						Manager.of(Logger.class).warning(Snapshot.class, e);
-					}
+					
+					long end = System.currentTimeMillis();
+					Manager.of(Logger.class).fine(Snapshot.class, "Snapshot restoration completed in " + (end-start) + "ms");
+					Manager.of(Config.class).set(Snapshot.class, "current", snapshot);
 				}
-				
-				long end = System.currentTimeMillis();
-				Manager.of(Logger.class).fine(Snapshot.class, "Snapshot restoration completed in " + (end-start) + "ms");
-				Manager.of(Config.class).set(Snapshot.class, "current", snapshot);
+				finally { thread.setName(threadName); }
 			});
 		}
 
 		public Collection<String> list()
 		{
+			// without a store there is no snapshot: the queries (list, exists, latest) answer so, and the system
+			// runs without snapshots, while the operations on snapshot content are refused
 			if( store == null ) return Collections.emptyList();
 			return store.tree("").stream()
 				.filter((s) -> s.endsWith("/"))
@@ -171,18 +183,23 @@ public class DefaultSnapshot extends Manager<Snapshot>
 
 		public void remove(String snapshot)
 		{
-			if( store == null ) throw new IllegalStateException("Underlying storage is not set");
+			requireStore();
+			// only an existing snapshot is removed: anything else (blank, a path inside a snapshot or resolving to the
+			// snapshot folder itself) would be normalized by the store and remove one file or every snapshot
+			if( snapshot == null || !list().contains(snapshot) )
+				throw new IllegalArgumentException("Invalid snapshot " + snapshot);
 			store.remove(snapshot);
 		}
 
 		public boolean exists(String snapshot) 
 		{
-			if( store == null ) return false;
+			if( store == null || snapshot == null ) return false;
 			return store.tree("").contains(snapshot + (snapshot.endsWith("/") ? "" : "/"));
 		}
 		
 		public void upload(byte[] snapshot)
 		{
+			requireStore();
 			try( ByteArrayInputStream bais = new ByteArrayInputStream(snapshot) )
 			{
 				String snapshotName = null;
@@ -204,7 +221,7 @@ public class DefaultSnapshot extends Manager<Snapshot>
 					
 					if( snapshotName == null ) 
 						throw new IllegalArgumentException("The snapshot must contain one root folder with the snapshot content");
-					if( !snapshotName.matches("^\\d{4}-\\d{2}-\\d{2}T\\d{2}-\\d{2}-\\d{2}Z_[a-zA-Z0-9]*") )
+					if( !snapshotName.matches("^\\d{4}-\\d{2}-\\d{2}T\\d{2}-\\d{2}-\\d{2}Z_[a-zA-Z0-9]{0,30}") )
 						throw new IllegalArgumentException("The snapshot root folder name is not valid");
 					if( exists(snapshotName) )
 						throw new IllegalArgumentException("Duplicate snapshot name. Remove the old one before uploading.");
@@ -231,7 +248,8 @@ public class DefaultSnapshot extends Manager<Snapshot>
 		
 		public byte[] download(String name)
 		{
-			if( store == null || !exists(name) ) throw new IllegalArgumentException("Invalid snapshot");
+			requireStore();
+			if( !exists(name) ) throw new IllegalArgumentException("Invalid snapshot " + name);
 			
 			ByteArrayOutputStream file = new ByteArrayOutputStream();
 			try( ZipOutputStream zip = new ZipOutputStream(file) )
@@ -262,6 +280,18 @@ public class DefaultSnapshot extends Manager<Snapshot>
 		}
 		
 		private Storage.Type store = null; 
+		
+		/**
+		 * Ensures that the snapshot store is available. Without it (no file storage template, or a snapshot folder that
+		 * could not be set up), every operation that reads or writes snapshot content is refused with a clear state error.
+		 * @throws IllegalStateException if the snapshot store is not available
+		 */
+		private void requireStore()
+		{
+			if( store == null )
+				throw new IllegalStateException("The snapshot store is not available: the snapshot folder could not be set up");
+		}
+		
 		public void config(String key, Data value)
 		{
 			if( Config.implodeName(Snapshot.class, "path").equals(key) )

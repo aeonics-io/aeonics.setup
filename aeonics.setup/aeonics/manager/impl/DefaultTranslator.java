@@ -26,38 +26,62 @@ public class DefaultTranslator extends Manager<Translator>
 	private static class Implementation extends Translator
 	{
 		private String language = "en";
+		
+		/**
+		 * Checks a language code: two lowercase ASCII letters, or null for the default language.
+		 * @param language the language code, or null
+		 * @return the language code, the default language for null
+		 * @throws IllegalArgumentException if the code is not two lowercase ASCII letters
+		 */
+		private String code(String language)
+		{
+			if( language == null ) return language();
+			if( !language.matches("^[a-z]{2}$") ) throw new IllegalArgumentException("Invalid language code: it must be two lowercase letters a-z");
+			return language;
+		}
+		
 		public void language(String language)
 		{
-			if( language == null || language.length() != 2 ) language = "en";
-			if( !language.matches("^[a-z][a-z]$") ) throw new IllegalArgumentException("Invalid language");
-			
-			this.language = language;
+			if( language == null ) language = "en";
+			this.language = code(language);
 		}
 		public String language() { return this.language; }
 		
-		private Data cache = Data.map();
+		/** the translations per language, every access is synchronized on it */
+		private final Data cache = Data.map();
 
 		public String get(String key, String language)
 		{
+			language = code(language);
 			if( key == null || key.isBlank() ) return "";
-			if( language == null || language.length() != 2 ) language = language();
-			if( !cache.containsKey(language) ) preload(language);
 			
-			return cache.get(language).asString(key);
+			synchronized(cache)
+			{
+				preload(language);
+				Data lang = cache.get(language);
+				if( lang.containsKey(key) ) return lang.asString(key);
+			}
+			
+			// a missing translation has no fallback to another language
+			Manager.of(Logger.class).info(Translator.class, "Missing translation of key {} in language {}", key, language);
+			return "";
 		}
 
 		public void set(String key, String text, String language)
 		{
+			language = code(language);
 			if( key == null || key.isBlank() ) return;
-			if( language == null || language.length() != 2 ) language = language();
-			if( !cache.containsKey(language) ) preload(language);
 			
-			cache.get(language).put(key, text);
+			synchronized(cache)
+			{
+				preload(language);
+				cache.get(language).put(key, text);
+			}
 		}
 		
 		public void clear(String language)
 		{
-			if( language == null || language.length() != 2 ) language = language();
+			language = code(language);
 			synchronized(cache) { cache.remove(language); }
 		}
 		
@@ -68,9 +92,7 @@ public class DefaultTranslator extends Manager<Translator>
 		
 		private void preload(String language)
 		{
-			if( language == null || language.length() != 2 ) language = language();
-			if( !language.matches("^[a-z][a-z]$") ) throw new IllegalArgumentException("Invalid language");
-			if( cache.containsKey(language) ) return;
+			language = code(language);
 			
 			synchronized(cache)
 			{
@@ -133,6 +155,8 @@ public class DefaultTranslator extends Manager<Translator>
 		return super.template()
 			.summary("Basic translator")
 			.description("This translator implementation will load translations from JSON files in the target language folder. "
+				+ "Every JSON file of a language folder is loaded, the files of its nested subfolders included. "
+				+ "A key without a translation in the requested language gives an empty text and is logged: there is no fallback to another language. "
 				+ "Translation files are lazily loaded at first use only (or after being cleared). "
 				+ "Manually set entries will be available but will not be persisted.")
 			.add(new Parameter("default")
@@ -145,7 +169,7 @@ public class DefaultTranslator extends Manager<Translator>
 				.defaultValue("en"))
 			.add(new Parameter("folder")
 				.summary("Resource folder")
-				.description("The name of the folder from which translations can be loaded. That folder should contain one subfolder per language.")
+				.description("The name of the folder from which translations can be loaded. That folder should contain one subfolder per language, named after its two lowercase letters language code; every JSON file in it, nested subfolders included, is loaded.")
 				.format(Parameter.Format.TEXT)
 				.optional(true)
 				.defaultValue("translations"))
