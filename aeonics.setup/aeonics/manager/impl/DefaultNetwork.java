@@ -793,7 +793,7 @@ public class DefaultNetwork extends Manager<Network>
 		
 		public boolean hasNext() { return !fifo.isEmpty(); }
 		
-		// the encrypted connection is paused: what is already read is decrypted, it holds at most one read buffer
+		// the encrypted connection is paused: what is already read is still decrypted, a read in progress may still add some
 		public void pause() { source.pause(); }
 		
 		public void resume()
