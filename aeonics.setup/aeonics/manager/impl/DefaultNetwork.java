@@ -6,6 +6,7 @@ import java.lang.ref.WeakReference;
 import java.net.InetSocketAddress;
 import java.net.StandardSocketOptions;
 import java.nio.ByteBuffer;
+import java.nio.channels.CancelledKeyException;
 import java.nio.channels.SelectableChannel;
 import java.nio.channels.SelectionKey;
 import java.nio.channels.Selector;
@@ -205,6 +206,7 @@ public class DefaultNetwork extends Manager<Network>
 				c.connected.countDown();
 				
 				SelectionKey key = channel.register(selector, SelectionKey.OP_READ, c);
+				c.key(key);
 				selector.wakeup();
 				onReadable2(c, key);
 			}
@@ -275,7 +277,8 @@ public class DefaultNetwork extends Manager<Network>
 						//try { c.close(); } catch(Exception ex) { /* ignore */ };
 					}
 				}
-				while(full);
+				// a paused connection stops at the next buffer: what is not read yet stays with the peer
+				while(full && !c.paused);
 			}
 			
 			if( ready )
@@ -474,6 +477,63 @@ public class DefaultNetwork extends Manager<Network>
 		public byte[] next() { return fifo.poll(); }
 		
 		public boolean hasNext() { return !fifo.isEmpty(); }
+		
+		volatile boolean paused = false;
+		private SelectionKey key = null;
+		
+		/**
+		 * Sets the selection key once the channel is registered, and applies a pause requested before.
+		 * @param value the read selection key
+		 */
+		synchronized void key(SelectionKey value)
+		{
+			key = value;
+			if( paused ) interest(false);
+		}
+		
+		/**
+		 * Adds or removes the read interest of the selection key, if any. A key canceled by a closed or half-closed
+		 * channel is left alone.
+		 * @param read whether the channel is read
+		 */
+		private void interest(boolean read)
+		{
+			SelectionKey k = key;
+			if( k == null ) return;
+			try
+			{
+				if( read )
+				{
+					k.interestOps(k.interestOps() | SelectionKey.OP_READ);
+					k.selector().wakeup();
+				}
+				else
+					k.interestOps(k.interestOps() & ~SelectionKey.OP_READ);
+			}
+			catch(CancelledKeyException e) { /* the channel is not read any more */ }
+		}
+		
+		public synchronized void pause()
+		{
+			if( paused || closed.get() ) return;
+			paused = true;
+			interest(false);
+		}
+		
+		public void resume()
+		{
+			if( closed.get() ) return;
+			synchronized(this)
+			{
+				if( paused )
+				{
+					paused = false;
+					interest(true);
+				}
+			}
+			if( !fifo.isEmpty() )
+				Manager.of(Executor.class).normal(() -> onReady().trigger());
+		}
 
 		public void write(ByteBuffer data)
 		{
@@ -732,6 +792,17 @@ public class DefaultNetwork extends Manager<Network>
 		public byte[] next() { return fifo.poll(); }
 		
 		public boolean hasNext() { return !fifo.isEmpty(); }
+		
+		// the encrypted connection is paused: what is already read is decrypted, it holds at most one read buffer
+		public void pause() { source.pause(); }
+		
+		public void resume()
+		{
+			if( !active() ) return;
+			source.resume();
+			if( !fifo.isEmpty() )
+				Manager.of(Executor.class).normal(() -> onReady().trigger());
+		}
 
 		AtomicBoolean reading = new AtomicBoolean(false);
 		TLS_Buffer encrypted = null;
