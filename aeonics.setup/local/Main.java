@@ -405,6 +405,8 @@ public class Main extends Plugin
 			{
 				String name = subentry.getKey();
 				Parameter definition = Manager.of(Config.class).definition(type, name);
+				// not snapshotable values are left out entirely, name included
+				if( definition == null || !definition.snapshotable() ) return;
 				config.add(Data.map()
 					.put("name", Config.implodeName(type, subentry.getKey()))
 					.put("value", subentry.getValue())

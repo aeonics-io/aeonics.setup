@@ -100,7 +100,7 @@ public class DefaultConfig extends Manager<Config>
 			synchronized(store)
 			{
 				String key = implodeName(type, name);
-				Tuple<Data, Tuple<Callback<Tuple<String, Data>, Config>, Parameter>> v = store.computeIfAbsent(key, (k) -> new Tuple<>(null, new Tuple<>(null, new Parameter(name.toLowerCase(Locale.ROOT).replace('_', '.')).optional(true))));
+				Tuple<Data, Tuple<Callback<Tuple<String, Data>, Config>, Parameter>> v = store.computeIfAbsent(key, (k) -> new Tuple<>(null, new Tuple<>(null, new Parameter(name.toLowerCase(Locale.ROOT).replace('_', '.')).optional(true).snapshotable(false))));
 				
 				if( v.b.b.format().equals(Parameter.Format.JSON) && data.isString() )
 					data = Json.decode(data.asString());
@@ -142,7 +142,7 @@ public class DefaultConfig extends Manager<Config>
 				value = store.get(key);
 				if( value == null )
 				{
-					value = new Tuple<>(null, new Tuple<>(new Callback<Tuple<String, Data>, Config>(() -> Manager.of(Config.class)), new Parameter(name.toLowerCase(Locale.ROOT).replace('_', '.'))));
+					value = new Tuple<>(null, new Tuple<>(new Callback<Tuple<String, Data>, Config>(() -> Manager.of(Config.class)), new Parameter(name.toLowerCase(Locale.ROOT).replace('_', '.')).snapshotable(false)));
 					store.put(key, value);
 				}
 				else if( value.b.a == null ) value.b.a = new Callback<Tuple<String, Data>, Config>(() -> Manager.of(Config.class));
@@ -196,7 +196,8 @@ public class DefaultConfig extends Manager<Config>
 			.summary("In memory configuration")
 			.description("Stores all the configuration parameters directly in memory. Environment variables and system properties are imported by default. "
 				+ "They will be sanitized: Entity_Type_NAME will be converted to the configuration parameter "
-				+ "entity type > name. This means that the 'name' part must not contain non-alphanumeric characters.")
+				+ "entity type > name. This means that the 'name' part must not contain non-alphanumeric characters. "
+				+ "A value whose parameter is not declared is not written to snapshots, until a declaration says otherwise.")
 			.onCreate((data, instance) -> 
 			{
 				for( Map.Entry<String, String> entry : System.getenv().entrySet() )
