@@ -2,8 +2,10 @@ package aeonics.manager.impl;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.security.MessageDigest;
 import java.time.ZoneId;
 import java.time.ZonedDateTime;
 import java.util.Collection;
@@ -23,12 +25,14 @@ import aeonics.manager.Executor;
 import aeonics.manager.Executor.Task;
 import aeonics.manager.Logger;
 import aeonics.manager.Manager;
+import aeonics.manager.Security;
 import aeonics.manager.Snapshot;
 import aeonics.template.Factory;
 import aeonics.template.Parameter;
 import aeonics.template.Template;
 import aeonics.util.CheckCaller;
 import aeonics.util.Functions.Consumer;
+import aeonics.util.Json;
 
 public class DefaultSnapshot extends Manager<Snapshot>
 {
@@ -51,6 +55,12 @@ public class DefaultSnapshot extends Manager<Snapshot>
 		 * @throws Exception if something wrong happens
 		 */
 		private static void localRestore(Consumer<Data> handler, Data data) throws Exception { handler.accept(data); }
+		
+		/**
+		 * The snapshot encryption key, derived from the key given at creation, or null to write snapshots in plain text.
+		 * It is never exported nor written anywhere.
+		 */
+		private byte[] key = null;
 		
 		public Task<String> create(String suffix)
 		{
@@ -105,7 +115,12 @@ public class DefaultSnapshot extends Manager<Snapshot>
 					}
 					
 					for( Map.Entry<String, Data> files : all.entrySet() )
-						store.put(name + "/" + files.getKey() + ".json", files.getValue());
+					{
+						if( key == null )
+							store.put(name + "/" + files.getKey() + ".json", files.getValue());
+						else
+							store.put(name + "/" + files.getKey() + ".enc", Manager.of(Security.class).encrypt(files.getValue().toString().getBytes(StandardCharsets.UTF_8), key));
+					}
 					
 					long end = System.currentTimeMillis();
 					Manager.of(Logger.class).fine(Snapshot.class, "Snapshot creation completed in " + (end-start) + "ms");
@@ -130,6 +145,24 @@ public class DefaultSnapshot extends Manager<Snapshot>
 				return Manager.of(Executor.class).normalResolved((Void)null);
 			}
 			
+			// every file is read before any handler runs: a snapshot that cannot be read changes nothing
+			Data all = Data.map();
+			for( String file : files )
+			{
+				if( file.endsWith(".enc") && key == null )
+					throw new IllegalStateException("The snapshot " + snapshot + " is encrypted: the snapshot key is required to restore it");
+				
+				try
+				{
+					if( file.endsWith(".json") )
+						all.put(file.substring(0, file.length() - 5), store.getData(snapshot + "/" + file));
+					else if( file.endsWith(".enc") )
+						all.put(file.substring(0, file.length() - 4), Json.decode(new String(Manager.of(Security.class).decrypt(store.getString(snapshot + "/" + file), key), StandardCharsets.UTF_8)));
+				}
+				catch(SecurityException e) { throw new IllegalStateException("The snapshot " + snapshot + " cannot be decrypted with the snapshot key"); }
+				catch(Exception e) { throw new IllegalStateException("The snapshot " + snapshot + " cannot be read: " + file); }
+			}
+			
 			return Manager.of(Executor.class).background(() ->
 			{
 				Thread thread = Thread.currentThread();
@@ -137,7 +170,6 @@ public class DefaultSnapshot extends Manager<Snapshot>
 				thread.setName(threadName + " :: Restore");
 				try
 				{
-					Data all = Data.map();
 					for( Consumer<Data> handler : restoreCallback )
 					{
 						try
@@ -146,15 +178,9 @@ public class DefaultSnapshot extends Manager<Snapshot>
 								throw new IllegalStateException("Invalid snapshot restore handler");
 							
 							String module = ((ModuleAwareBiConsumer)handler).origin().getModule().getName();
-							if( !files.contains(module + ".json") ) continue;
-							Data data = all.get(module);
-							if( !data.isMap() )
-							{
-								data = store.getData(snapshot + "/" + module + ".json");
-								all.put(module, data);
-							}
+							if( !all.containsKey(module) ) continue;
 							
-							localRestore(handler, data);
+							localRestore(handler, all.get(module));
 						}
 						catch(Exception e)
 						{
@@ -335,13 +361,28 @@ public class DefaultSnapshot extends Manager<Snapshot>
 	{
 		return super.template()
 			.summary("Persistent snapshot")
-			.description("Manages system snapshots in a specified local directory and stores data as separate JSON files for each plugin.")
+			.description("Manages system snapshots in a specified local directory and stores data as separate JSON files for each plugin. "
+				+ "When a snapshot key is given at creation (AEONICS_SECURITY_SNAPSHOT_KEY), every file is encrypted with it, "
+				+ "and an encrypted snapshot can only be restored with the same key. Without a key, snapshots are written in plain text.")
 			.config(Snapshot.class, new Parameter("path")
 				.summary("Snapshot folder path")
 				.description("The path to the snapshot folder. It is required: an empty or blank path is refused.")
 				.format(Parameter.Format.TEXT)
 				.min(1)
 				.rule(Parameter.Rule.NOT_BLANK)
-				.defaultValue("snapshots"));
+				.defaultValue("snapshots"))
+			.onCreate((config, instance) ->
+			{
+				// undocumented parameter on purpose
+				// so that it does not get snapshotted and is not readable or
+				// settable other than from here
+				if( config.isMap("parameters") && !config.get("parameters").isEmpty("key") )
+				{
+					try { ((Implementation)instance).key = MessageDigest.getInstance("SHA-256").digest(config.get("parameters").asString("key").getBytes(StandardCharsets.UTF_8)); }
+					catch(Exception e) { throw new IllegalStateException("The snapshot key cannot be derived"); }
+				}
+				else
+					Manager.of(Logger.class).warning(Snapshot.class, "No snapshot key configured: snapshots are written in plain text. Set AEONICS_SECURITY_SNAPSHOT_KEY for production use.");
+			});
 	}
 }

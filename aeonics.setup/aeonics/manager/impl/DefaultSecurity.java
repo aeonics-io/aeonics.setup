@@ -697,7 +697,7 @@ public class DefaultSecurity extends Manager<Security>
 				// so that it does not get snapshotted and is not readdable or 
 				// settable other than from here
 				if( config.isMap("parameters") && !config.get("parameters").isEmpty("pepper") )
-					((Implementation)instance).pepper = config.get("parameters").asString("pepper").getBytes(StandardCharsets.ISO_8859_1);
+					((Implementation)instance).pepper = config.get("parameters").asString("pepper").getBytes(StandardCharsets.UTF_8);
 				else
 					Manager.of(Logger.class).warning(Security.class, "No hash pepper configured. Set AEONICS_SECURITY_HASH_PEPPER for production use.");
 				

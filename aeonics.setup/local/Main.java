@@ -32,6 +32,11 @@ public class Main extends Plugin
 	private String vaultSalt = null;
 	private String hashPepper = null;
 	private String adminMfa = null;
+	private String snapshotKey = null;
+	
+	/** the boot secrets, read from the system properties or the environment, never kept in the configuration */
+	private static final String[] SECRETS = { "AEONICS_SECURITY_ADMIN_HASH", "AEONICS_SECURITY_ADMIN_SALT", "AEONICS_SECURITY_VAULT_SALT",
+		"AEONICS_SECURITY_HASH_PEPPER", "AEONICS_SECURITY_ADMIN_MFA", "AEONICS_SECURITY_SNAPSHOT_KEY" };
 	
 	public Main()
 	{
@@ -60,6 +65,11 @@ public class Main extends Plugin
 		if( adminMfa == null || adminMfa.isBlank() ) adminMfa = System.getenv("AEONICS_SECURITY_ADMIN_MFA");
 		if( adminMfa == null || adminMfa.isBlank() ) adminMfa = null;
 		else System.clearProperty("AEONICS_SECURITY_ADMIN_MFA");
+		
+		snapshotKey = System.getProperty("AEONICS_SECURITY_SNAPSHOT_KEY");
+		if( snapshotKey == null || snapshotKey.isBlank() ) snapshotKey = System.getenv("AEONICS_SECURITY_SNAPSHOT_KEY");
+		if( snapshotKey == null || snapshotKey.isBlank() ) snapshotKey = null;
+		else System.clearProperty("AEONICS_SECURITY_SNAPSHOT_KEY");
 	}
 	
 	public String summary() { return "Default v1.0.0"; }
@@ -131,6 +141,10 @@ public class Main extends Plugin
 		
 		manager(Config.class, DefaultConfig.class, false, null);
 		
+		// the configuration imports the environment: the boot secrets are read from there directly and must not be readable as configuration
+		for( String secret : SECRETS )
+			Manager.of(Config.class).remove(Config.sanitize(secret));
+		
 		if( Manager.of(Executor.class) == Executor.SYNCHRONOUS )
 		{
 			Executor instance = new DefaultExecutor().template().create().name("Executor Manager");
@@ -145,7 +159,7 @@ public class Main extends Plugin
 	
 	private void onLoad()
 	{
-		manager(Snapshot.class, DefaultSnapshot.class, false, null);
+		manager(Snapshot.class, DefaultSnapshot.class, false, Data.map().put("key", snapshotKey));
 		manager(Security.class, DefaultSecurity.class, false, Data.map().put("pepper", hashPepper));
 		manager(Vault.class, DefaultVault.class, false, Data.map().put("salt", vaultSalt));
 		manager(Monitor.class, DefaultMonitor.class, false, null);
@@ -159,6 +173,7 @@ public class Main extends Plugin
 		
 		vaultSalt = null;
 		hashPepper = null;
+		snapshotKey = null;
 		
 		Config c = Manager.of(Config.class);
 		
@@ -226,7 +241,7 @@ public class Main extends Plugin
 		if( snapshot != null )
 		{
 			try { Manager.of(Snapshot.class).restore(snapshot).await(); }
-			catch(Exception e) { Manager.of(Logger.class).warning(Snapshot.class, e); }
+			catch(Exception e) { Manager.of(Logger.class).severe(Snapshot.class, e); }
 		}
 		else
 			Manager.of(Logger.class).fine(Snapshot.class, "No snapshot to restore");
