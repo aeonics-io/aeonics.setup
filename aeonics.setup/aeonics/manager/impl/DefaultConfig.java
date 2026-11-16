@@ -194,25 +194,11 @@ public class DefaultConfig extends Manager<Config>
 	{
 		return super.template()
 			.summary("In memory configuration")
-			.description("Stores all the configuration parameters directly in memory. Environment variables and system properties are imported by default. "
-				+ "They will be sanitized: Entity_Type_NAME will be converted to the configuration parameter "
-				+ "entity type > name. This means that the 'name' part must not contain non-alphanumeric characters. "
+			.description("Stores all the configuration parameters directly in memory. The environment variables and system properties "
+				+ "whose name starts with AEONICS_ are imported, and nothing else of the process environment: a plugin imports its own prefix. "
+				+ "They will be sanitized: AEONICS_Entity_Type_NAME will be converted to the configuration parameter "
+				+ "aeonics.entity.type > name. This means that the 'name' part must not contain non-alphanumeric characters. "
 				+ "A value whose parameter is not declared is not written to snapshots, until a declaration says otherwise.")
-			.onCreate((data, instance) -> 
-			{
-				for( Map.Entry<String, String> entry : System.getenv().entrySet() )
-				{
-					String key = Config.sanitize(entry.getKey());
-					if( !key.isBlank() && !key.replaceAll("\\.", "").isBlank() )
-						instance.set(key, entry.getValue());
-				}
-				
-				for( Map.Entry<Object, Object> entry : System.getProperties().entrySet() )
-				{
-					String key = Config.sanitize(entry.getKey().toString());
-					if( !key.isBlank() && !key.replaceAll("\\.", "").isBlank() )
-						instance.set(key, Data.of(entry.getValue().toString()));
-				}
-			});
+			.onCreate((data, instance) -> instance.importEnvironment("AEONICS_"));
 	}
 }
