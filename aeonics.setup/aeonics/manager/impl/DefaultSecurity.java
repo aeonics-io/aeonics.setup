@@ -68,7 +68,9 @@ public class DefaultSecurity extends Manager<Security>
 		private static final int keySize = 32;
 		
 		/**
-		 * Make sure the key meets the keySize requirement of 256 bits (32 bytes)
+		 * Make sure the key meets the keySize requirement of 256 bits (32 bytes).
+		 * <p>The key is used as given, not derived: a short key is repeated, so it is equivalent to its own repetitions
+		 * ("k" and "kk") and is as weak as it is short. The caller provides a long random key, or derives one.</p>
 		 */
 		private byte[] normalizeKey(byte[] key)
 		{
@@ -394,7 +396,7 @@ public class DefaultSecurity extends Manager<Security>
 				if( exclusive ) clearTokens(user);
 				Token t = new Token(user, validity, scopes);
 				Storage.Type storage = tokenStorage();
-				if( storage != null ) storage.put("token/" + t.value(), t.export());
+				if( storage != null ) storage.put("token/" + t.value(), t.exportWithValue());
 				tokens.put(t.value(), t);
 				return t;
 			}
@@ -482,12 +484,23 @@ public class DefaultSecurity extends Manager<Security>
 
 				if( storage != null )
 				{
+					// each stored token on its own: one that cannot be read must not keep the others valid, and it is
+					// removed, it could never authenticate anyway
 					for( String token : storage.list("token/") )
 					{
-						Data m = storage.getData(token);
-						if( m == null || m.isEmpty() ) continue;
-						Token t = new Token(m);
-						if( t.isFor(id) || !t.isValid() ) storage.remove(token);
+						try
+						{
+							Data m = storage.getData(token);
+							if( m == null || m.isEmpty() ) continue;
+							Token t = new Token(m);
+							if( t.isFor(id) || !t.isValid() ) storage.remove(token);
+						}
+						catch(Exception e)
+						{
+							Manager.of(Logger.class).warning(Security.class, "Stored token removed, it cannot be read: {}", unreadable(e));
+							try { storage.remove(token); }
+							catch(Exception x) { Manager.of(Logger.class).warning(Security.class, "Stored token that cannot be read could not be removed: {}", unreadable(x)); }
+						}
 					}
 				}
 			}
@@ -497,6 +510,18 @@ public class DefaultSecurity extends Manager<Security>
 			}
 		}
 
+		/**
+		 * Describes why a stored token cannot be read, without its value: a stored token is named after its value, so
+		 * a storage error, which names the path, is never shown; only the refusal of incomplete token data is.
+		 * @param e the error
+		 * @return the reason to log
+		 */
+		private static String unreadable(Exception e)
+		{
+			if( e instanceof IllegalArgumentException ) return e.getMessage();
+			return "the token storage could not read it";
+		}
+		
 		public synchronized Collection<Token> listTokens(User.Type user)
 		{
 			if( user == null || user == User.ANONYMOUS || user == User.SYSTEM ) return Collections.emptyList();
@@ -510,7 +535,7 @@ public class DefaultSecurity extends Manager<Security>
 				{
 					return tokens.values().stream()
 						.filter(t -> t.isFor(id)) // select tokens for that user
-						.map(t -> new Token(t.export())) // create a copy
+						.map(t -> new Token(t.exportWithValue())) // create a copy
 						.collect(Collectors.toList());
 				}
 				else
@@ -519,10 +544,15 @@ public class DefaultSecurity extends Manager<Security>
 					Collection<Token> tokens = new ArrayList<>();
 					for( String token : storage.list("token/") )
 					{
-						Data m = storage.getData(token);
-						if( m == null || m.isEmpty() ) continue;
-						Token t = new Token(m);
-						if( t.isFor(id) ) tokens.add(t);
+						// a stored token that cannot be read is skipped, the others are still listed
+						try
+						{
+							Data m = storage.getData(token);
+							if( m == null || m.isEmpty() ) continue;
+							Token t = new Token(m);
+							if( t.isFor(id) ) tokens.add(t);
+						}
+						catch(Exception e) { Manager.of(Logger.class).warning(Security.class, "Stored token skipped, it cannot be read: {}", unreadable(e)); }
 					}
 					return tokens;
 				}
@@ -549,7 +579,7 @@ public class DefaultSecurity extends Manager<Security>
 			for( Token t : new ArrayList<>(tokens.values()) )
 			{
 				if( t.notBefore() <= since ) tokens.remove(t.value());
-				else if( t.isValid() ) storage.put("token/" + t.value(), t.export());
+				else if( t.isValid() ) storage.put("token/" + t.value(), t.exportWithValue());
 			}
 		}
 
@@ -603,7 +633,7 @@ public class DefaultSecurity extends Manager<Security>
 								if( !t.isValid() ) expire(storage, t.value());
 								else min.set(Math.min(min.get(), t.notAfter() - now));
 							}
-							catch(Exception e) { Manager.of(Logger.class).warning(Security.class, e); }
+							catch(Exception e) { Manager.of(Logger.class).warning(Security.class, "Stored token not checked, it cannot be read: {}", unreadable(e)); }
 						}
 					}
 				}

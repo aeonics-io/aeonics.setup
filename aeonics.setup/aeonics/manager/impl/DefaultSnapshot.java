@@ -171,6 +171,10 @@ public class DefaultSnapshot extends Manager<Snapshot>
 				thread.setName(threadName + " :: Restore");
 				try
 				{
+					// what must not run on a partially restored system is stopped before, and started again after
+					restoring(true);
+					beforeRestoreCallback.trigger(snapshot);
+					
 					for( Consumer<Data> handler : restoreCallback )
 					{
 						try
@@ -193,7 +197,12 @@ public class DefaultSnapshot extends Manager<Snapshot>
 					Manager.of(Logger.class).fine(Snapshot.class, "Snapshot restoration completed in " + (end-start) + "ms");
 					Manager.of(Config.class).set(Snapshot.class, "current", snapshot);
 				}
-				finally { thread.setName(threadName); }
+				finally
+				{
+					restoring(false);
+					afterRestoreCallback.trigger(snapshot);
+					thread.setName(threadName);
+				}
 			});
 		}
 

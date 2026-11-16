@@ -129,6 +129,8 @@ public class Main extends Plugin
 		
 		Snapshot.onSnapshot(this::onSnapshot);
 		Snapshot.onRestore(this::onRestore);
+		Snapshot.beforeRestore(this::beforeRestore);
+		Snapshot.afterRestore(this::afterRestore);
 	}
 	
 	private void beforeBeforeLoad()
@@ -358,6 +360,39 @@ public class Main extends Plugin
 		// start all origins
 		Registry.of(Step.class).forEach((e) -> {
 			if( e instanceof Origin.Type )
+			{
+				try { if( ((Origin.Type)e).stopped() ) ((Origin.Type)e).start(); }
+				catch(Exception x) { Manager.of(Logger.class).warning(e.getClass(), x); }
+			}
+		});
+	}
+	
+	/**
+	 * Stops the origins a restore replaces (the internal ones are kept and keep running), so that nothing is received
+	 * nor produced while the snapshot is partially restored.
+	 * @param snapshot the snapshot being restored
+	 */
+	private void beforeRestore(String snapshot)
+	{
+		Registry.of(Step.class).forEach((e) -> {
+			if( e instanceof Origin.Type && !e.internal() )
+			{
+				try { if( ((Origin.Type)e).started() ) ((Origin.Type)e).stop(); }
+				catch(Exception x) { Manager.of(Logger.class).warning(e.getClass(), x); }
+			}
+		});
+	}
+	
+	/**
+	 * Starts the origins once the whole snapshot is restored, as the run phase does. A restore at boot happens before
+	 * the run phase, which starts them.
+	 * @param snapshot the restored snapshot
+	 */
+	private void afterRestore(String snapshot)
+	{
+		if( Manager.of(Lifecycle.class).phase() != Lifecycle.Phase.RUN ) return;
+		Registry.of(Step.class).forEach((e) -> {
+			if( e instanceof Origin.Type && !e.internal() )
 			{
 				try { if( ((Origin.Type)e).stopped() ) ((Origin.Type)e).start(); }
 				catch(Exception x) { Manager.of(Logger.class).warning(e.getClass(), x); }
