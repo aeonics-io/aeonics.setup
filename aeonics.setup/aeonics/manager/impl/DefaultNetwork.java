@@ -159,6 +159,8 @@ public class DefaultNetwork extends Manager<Network>
 			
 			do
 			{
+				// blocking the selector thread is on purpose: without free memory the whole JVM is short, so nothing may
+				// enter (nor be read) until memory is freed again
 				try { Hardware.RAM.waitForSpace(1024*64, 1000); }
 				catch(IllegalStateException timeout) { break; /* do not accept, it will fire again later */ }
 				
@@ -418,8 +420,10 @@ public class DefaultNetwork extends Manager<Network>
 					Manager.of(Timeout.class).watch(connectionTimeoutTracker);
 				}
 				else
+					// the lifecycle handlers are global: an instance replaced as the network manager before the phase does not start
 					Lifecycle.before(Lifecycle.Phase.RUN, Callback.once(() -> 
 					{
+						if( Manager.of(Network.class) != instance ) return;
 						((Implementation)instance).task = ((Implementation)instance).task();
 						Manager.of(Timeout.class).watch(connectionTimeoutTracker);
 					}));

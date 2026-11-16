@@ -48,7 +48,7 @@ import aeonics.template.Parameter;
 import aeonics.template.Template;
 import aeonics.util.Callback;
 import aeonics.util.StringUtils;
-import aeonics.util.Tuples.Tuple;
+import aeonics.util.Tuples.Triple;
 
 public class DefaultSecurity extends Manager<Security>
 {
@@ -318,7 +318,14 @@ public class DefaultSecurity extends Manager<Security>
 		//
 		// =========================================
 
-		private final Map<String, Tuple<Integer, Long>> throttle = new ConcurrentHashMap<>();
+		/** the 4th consecutive failure locks, for one more minute per further failure */
+		private static final int THROTTLE_FREE_FAILURES = 3;
+		private static final long THROTTLE_STEP = 60_000L;
+		/** the longest lock, and how long failures are remembered after the last one */
+		private static final long THROTTLE_MAX = 300_000L;
+		
+		/** per user id: the consecutive failures, the end of the lock and the time the entry is forgotten */
+		private final Map<String, Triple<Integer, Long, Long>> throttle = new ConcurrentHashMap<>();
 		private final AtomicBoolean throttleTrackerActive = new AtomicBoolean(false);
 
 		public boolean isLocked(String userId)
@@ -326,7 +333,7 @@ public class DefaultSecurity extends Manager<Security>
 			if( userId == null || userId.isBlank() ) return false;
 			if( User.ANONYMOUS.id().equals(userId) || User.SYSTEM.id().equals(userId) ) return false;
 
-			Tuple<Integer, Long> state = throttle.get(userId);
+			Triple<Integer, Long, Long> state = throttle.get(userId);
 			if( state == null ) return false;
 
 			return state.b > System.currentTimeMillis();
@@ -338,26 +345,28 @@ public class DefaultSecurity extends Manager<Security>
 			if( User.ANONYMOUS.id().equals(userId) || User.SYSTEM.id().equals(userId) ) return;
 
 			Manager.of(Logger.class).log(Logger.WARNING+1, Security.class, "Failed authentication attempt for " + userId);
-			AtomicBoolean shouldWakeTracker = new AtomicBoolean(false);
 
 			throttle.compute(userId, (key, current) ->
 			{
-				int attempts = (current == null) ? 1 : current.a + 1;
+				long now = System.currentTimeMillis();
+				// a run of failures is forgotten once its entry expired, even when the tracker did not remove it yet
+				int attempts = (current == null || current.c <= now) ? 1 : current.a + 1;
 				long lockUntil = 0;
 
-				if( attempts > 3 )
+				if( attempts > THROTTLE_FREE_FAILURES )
 				{
-					long lockDuration = Math.min((attempts - 3) * 60_000L, 300_000L);
-					lockUntil = System.currentTimeMillis() + lockDuration;
+					lockUntil = now + Math.min((attempts - THROTTLE_FREE_FAILURES) * THROTTLE_STEP, THROTTLE_MAX);
 					Manager.of(Logger.class).warning(Security.class, "Authentication throttled for user " + userId);
-					shouldWakeTracker.set(true);
 				}
 
-				return Tuple.of(attempts, lockUntil);
+				return Triple.of(attempts, lockUntil, now + THROTTLE_MAX);
 			});
 
-			if( shouldWakeTracker.get() && throttleTrackerActive.compareAndSet(false, true) )
-				Manager.of(Timeout.class).refresh();
+			// every entry expires, so the tracker is woken for the first one; without a timeout manager the lock still
+			// applies, the expired entries are only not removed
+			Timeout timeout = Manager.of(Timeout.class);
+			if( timeout != null && throttleTrackerActive.compareAndSet(false, true) )
+				timeout.refresh();
 		}
 
 		public void recordSuccessfulAuthentication(String userId)
@@ -649,12 +658,6 @@ public class DefaultSecurity extends Manager<Security>
 		{
 			public long delay()
 			{
-				if( throttle.isEmpty() )
-				{
-					throttleTrackerActive.set(false);
-					return Long.MAX_VALUE / 2;
-				}
-
 				long now = System.currentTimeMillis();
 				long shortest = Long.MAX_VALUE / 2;
 
@@ -662,22 +665,23 @@ public class DefaultSecurity extends Manager<Security>
 				while( it.hasNext() )
 				{
 					var entry = it.next();
-					Tuple<Integer, Long> state = entry.getValue();
-					if( state.b <= now )
+					Triple<Integer, Long, Long> state = entry.getValue();
+					if( state.c <= now )
 					{
-						it.remove();
+						// a failure recorded since the read is kept
+						throttle.remove(entry.getKey(), state);
 						continue;
 					}
-					long remaining = state.b - now;
+					long remaining = state.c - now;
 					if( remaining < shortest ) shortest = remaining;
 				}
 
-				if( throttle.isEmpty() )
-				{
-					throttleTrackerActive.set(false);
-					return Long.MAX_VALUE / 2;
-				}
-				return Math.max(1, shortest);
+				if( shortest < Long.MAX_VALUE / 2 ) return Math.max(1, shortest);
+				
+				throttleTrackerActive.set(false);
+				// a failure recorded during the scan saw the tracker still active and did not wake it
+				if( !throttle.isEmpty() && throttleTrackerActive.compareAndSet(false, true) ) return 1;
+				return Long.MAX_VALUE / 2;
 			}
 		};
 	}
@@ -692,7 +696,9 @@ public class DefaultSecurity extends Manager<Security>
 			.summary("Security manager")
 			.description("Security layer that manages tokens locally. "
 				+ "Hash functions use PBKDF2WithHmacSHA256 with optional HMAC pepper. "
-				+ "Encryption is performed using AES/GCM/NoPadding with an enforced key size of 256 bits.")
+				+ "Encryption is performed using AES/GCM/NoPadding with an enforced key size of 256 bits. "
+				+ "Authentication is throttled per user: the 4th consecutive failure locks the user for 1 minute, each further failure for 1 more minute, up to 5 minutes; "
+				+ "the failures are forgotten 5 minutes after the last one, or at the first success.")
 			.config(Security.class, new Parameter("token.storage")
 				.summary("Token storage")
 				.description("The name or id of the storage for access tokens. If the storage does not exist, a local temporary (ouf-of-storage) location is used instead.")
@@ -723,7 +729,11 @@ public class DefaultSecurity extends Manager<Security>
 				else
 					Manager.of(Logger.class).warning(Security.class, "No hash pepper configured. Set AEONICS_SECURITY_HASH_PEPPER for production use.");
 				
-				Lifecycle.before(Lifecycle.Phase.SHUTDOWN, ((Implementation)instance)::flush);
+				// the lifecycle handlers are global: an instance replaced as the security manager before the phase does nothing
+				Lifecycle.before(Lifecycle.Phase.SHUTDOWN, () -> 
+				{
+					if( Manager.of(Security.class) == instance ) ((Implementation)instance).flush();
+				});
 
 				if( Manager.of(Lifecycle.class).phase() == Lifecycle.Phase.RUN )
 				{
@@ -733,6 +743,7 @@ public class DefaultSecurity extends Manager<Security>
 				else
 				{
 					Lifecycle.before(Lifecycle.Phase.RUN, Callback.once(() -> {
+						if( Manager.of(Security.class) != instance ) return;
 						Manager.of(Timeout.class).watch(((Implementation)instance).tracker);
 						Manager.of(Timeout.class).watch(((Implementation)instance).throttleTracker);
 					}));

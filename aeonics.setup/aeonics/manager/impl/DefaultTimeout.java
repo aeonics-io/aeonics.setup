@@ -124,7 +124,11 @@ public class DefaultTimeout extends Manager<Timeout>
 				if( Manager.of(Lifecycle.class).phase() == Lifecycle.Phase.RUN ) 
 					((Implementation)instance).task = ((Implementation)instance).task();
 				else 
-					Lifecycle.before(Lifecycle.Phase.RUN, Callback.once(() -> { ((Implementation)instance).task = ((Implementation)instance).task(); }));
+					// the lifecycle handlers are global: an instance replaced as the timeout manager before the phase does not start
+					Lifecycle.before(Lifecycle.Phase.RUN, Callback.once(() -> 
+					{
+						if( Manager.of(Timeout.class) == instance ) ((Implementation)instance).task = ((Implementation)instance).task();
+					}));
 			});
 	}
 }

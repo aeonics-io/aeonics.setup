@@ -1,9 +1,13 @@
 package aeonics.manager.impl;
 
+import java.nio.charset.StandardCharsets;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Supplier;
+
+import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
 
 import aeonics.data.Data;
 import aeonics.entity.Entity;
@@ -19,6 +23,7 @@ import aeonics.template.Parameter;
 import aeonics.template.Template;
 import aeonics.util.CheckCaller;
 import aeonics.util.Json;
+import aeonics.util.StringUtils;
 
 public class DefaultVault extends Manager<Vault>
 {
@@ -35,15 +40,49 @@ public class DefaultVault extends Manager<Vault>
 		private String salt = null;
 		
 		/**
-		 * Generates a combined version of the key using the private salt.
-		 * If the salt is null, the key is returned as-is
-		 * @param key the key
-		 * @return the salted key
+		 * Combines a value with the private salt: an HMAC-SHA256 keyed with the salt, over a label that keeps names
+		 * and keys apart, then the value. The salt is a secret, so a keyed hash is enough: a password hash would only
+		 * make every vault access slow.
+		 * @param label what the value is (name or key)
+		 * @param value the value
+		 * @return the raw HMAC bytes
 		 */
-		private String obfuscate(String key)
+		private byte[] mac(String label, String value)
 		{
-			if( salt == null || key == null ) return key;
-			return Manager.of(Security.class).hash(key, salt);
+			try
+			{
+				Mac mac = Mac.getInstance("HmacSHA256");
+				mac.init(new SecretKeySpec(salt.getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
+				mac.update(label.getBytes(StandardCharsets.UTF_8));
+				mac.update((byte) 0);
+				return mac.doFinal(value.getBytes(StandardCharsets.UTF_8));
+			}
+			catch(Exception e)
+			{
+				throw new SecurityException("Vault salt cannot be applied");
+			}
+		}
+		
+		/**
+		 * Returns the stored name of an entry: the name combined with the private salt in hex, or the name as-is without salt
+		 * @param name the name
+		 * @return the stored name
+		 */
+		private String storedName(String name)
+		{
+			if( salt == null ) return name;
+			return StringUtils.toHexLower(mac("name", name));
+		}
+		
+		/**
+		 * Returns the encryption key of an entry: the key combined with the private salt, or the key as-is (UTF-8) without salt
+		 * @param key the key
+		 * @return the encryption key
+		 */
+		private byte[] storedKey(String key)
+		{
+			if( salt == null ) return key.getBytes(StandardCharsets.UTF_8);
+			return mac("key", key);
 		}
 		
 		public void config(String key, Data value)
@@ -78,8 +117,8 @@ public class DefaultVault extends Manager<Vault>
 			
 			if( key == null ) key = Manager.of(Security.class).hash(key);
 			
-			name = obfuscate(name);
-			key = obfuscate(key);
+			name = storedName(name);
+			byte[] k = storedKey(key);
 			
 			Storage.Type storage = Registry.of(Storage.class).get(Manager.of(Config.class).get(Vault.class, "storage").asString());
 			String value = null;
@@ -89,7 +128,7 @@ public class DefaultVault extends Manager<Vault>
 				value = storage.getString("vault/" + name);
 			if( value == null ) return Data.empty();
 			
-			return Json.decode(Manager.of(Security.class).decrypt(value, key));
+			return Json.decode(new String(Manager.of(Security.class).decrypt(value, k), StandardCharsets.UTF_8));
 		}
 
 		public void set(String name, Data value, String key) throws SecurityException
@@ -105,8 +144,8 @@ public class DefaultVault extends Manager<Vault>
 			if( key == null ) key = Manager.of(Security.class).hash(key);
 			if( value == null ) value = Data.empty();
 			
-			name = obfuscate(name);
-			key = obfuscate(key);
+			name = storedName(name);
+			byte[] k = storedKey(key);
 			
 			Storage.Type storage = Registry.of(Storage.class).get(Manager.of(Config.class).get(Vault.class, "storage").asString());
 			String existing = null;
@@ -117,15 +156,15 @@ public class DefaultVault extends Manager<Vault>
 			if( existing != null )
 			{
 				// try to decrypt to ensure the key matches
-				Manager.of(Security.class).decrypt(existing, key);
+				Manager.of(Security.class).decrypt(existing, k);
 			}
 			
 			synchronized(store)
 			{
 				if( storage == null )
-					store.put(name, Manager.of(Security.class).encrypt(value.asString(), key));
+					store.put(name, Manager.of(Security.class).encrypt(value.asString().getBytes(StandardCharsets.UTF_8), k));
 				else
-					storage.put("vault/" + name, Manager.of(Security.class).encrypt(value.asString(), key));
+					storage.put("vault/" + name, Manager.of(Security.class).encrypt(value.asString().getBytes(StandardCharsets.UTF_8), k));
 			}
 		}
 		
@@ -141,8 +180,8 @@ public class DefaultVault extends Manager<Vault>
 			
 			if( key == null ) key = Manager.of(Security.class).hash(key);
 
-			name = obfuscate(name);
-			key = obfuscate(key);
+			name = storedName(name);
+			byte[] k = storedKey(key);
 			
 			Storage.Type storage = Registry.of(Storage.class).get(Manager.of(Config.class).get(Vault.class, "storage").asString());
 			String value = null;
@@ -153,7 +192,7 @@ public class DefaultVault extends Manager<Vault>
 			if( value == null ) return;
 			
 			// try to decrypt to ensure the key matches
-			Manager.of(Security.class).decrypt(value, key);
+			Manager.of(Security.class).decrypt(value, k);
 			
 			synchronized(store)
 			{
