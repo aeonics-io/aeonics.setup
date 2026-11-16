@@ -251,7 +251,8 @@ public class DefaultSecurity extends Manager<Security>
 				int rounds = Manager.of(Config.class).get(Security.class, "hash.rounds").asInt();
 				if( rounds < 10_000 ) rounds = 100_000;
 
-				// convert byte[] to char[] using ISO-8859-1 (1:1 byte-to-char mapping)
+				// each byte becomes one char (0 to 255): PBKDF2 then encodes the chars as UTF-8, so a byte above 0x7F
+				// counts as two bytes, which stays one to one: two different inputs never give the same password
 				char[] password = new char[value.length];
 				for( int i = 0; i < value.length; i++ ) password[i] = (char)(value[i] & 0xFF);
 

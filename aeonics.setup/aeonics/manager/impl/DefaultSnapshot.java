@@ -5,9 +5,9 @@ import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.nio.file.Paths;
-import java.security.MessageDigest;
 import java.time.ZoneId;
 import java.time.ZonedDateTime;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.Comparator;
@@ -33,6 +33,7 @@ import aeonics.template.Template;
 import aeonics.util.CheckCaller;
 import aeonics.util.Functions.Consumer;
 import aeonics.util.Json;
+import aeonics.util.StringUtils;
 
 public class DefaultSnapshot extends Manager<Snapshot>
 {
@@ -57,10 +58,45 @@ public class DefaultSnapshot extends Manager<Snapshot>
 		private static void localRestore(Consumer<Data> handler, Data data) throws Exception { handler.accept(data); }
 		
 		/**
-		 * The snapshot encryption key, derived from the key given at creation, or null to write snapshots in plain text.
+		 * The snapshot key given at creation, until the encryption key is derived from it, or null without a key.
+		 * It is never exported nor written anywhere.
+		 */
+		private byte[] passphrase = null;
+		
+		/**
+		 * The snapshot encryption key, derived from the snapshot key on first use, or null to write snapshots in plain text.
 		 * It is never exported nor written anywhere.
 		 */
 		private byte[] key = null;
+		
+		/**
+		 * Returns the snapshot encryption key, derived on first use with the password hash of the security manager (a
+		 * slow derivation, so that a short snapshot key cannot be guessed quickly from an encrypted file). The first use
+		 * happens at boot, before a restore changes the configuration, so the key is always derived with the hash
+		 * settings given at start.
+		 * @return the encryption key, or null without a snapshot key
+		 */
+		private synchronized byte[] key()
+		{
+			if( key == null && passphrase != null )
+			{
+				key = StringUtils.fromHex(Manager.of(Security.class).hash(passphrase, "aeonics.snapshot".getBytes(StandardCharsets.UTF_8), null));
+				Arrays.fill(passphrase, (byte) 0);
+				passphrase = null;
+			}
+			return key;
+		}
+		
+		/**
+		 * Logs why a snapshot is refused, and returns the error to throw: the caller of a restore may not show the reason.
+		 * @param message the reason
+		 * @return the error to throw
+		 */
+		private static IllegalStateException refuse(String message)
+		{
+			Manager.of(Logger.class).warning(Snapshot.class, message);
+			return new IllegalStateException(message);
+		}
 		
 		public Task<String> create(String suffix)
 		{
@@ -114,6 +150,7 @@ public class DefaultSnapshot extends Manager<Snapshot>
 						}
 					}
 					
+					byte[] key = key();
 					for( Map.Entry<String, Data> files : all.entrySet() )
 					{
 						if( key == null )
@@ -145,13 +182,22 @@ public class DefaultSnapshot extends Manager<Snapshot>
 				return Manager.of(Executor.class).normalResolved((Void)null);
 			}
 			
-			// every file is read before any handler runs: a snapshot that cannot be read changes nothing
+			// every file is read before any handler runs: a snapshot that cannot be read changes nothing. A snapshot is
+			// either all plain or all encrypted, and with a snapshot key only an encrypted one is accepted, so that its
+			// files cannot be replaced by plain ones
+			byte[] key = key();
+			boolean encrypted = files.stream().anyMatch(file -> file.endsWith(".enc"));
+			boolean plain = files.stream().anyMatch(file -> file.endsWith(".json"));
+			if( encrypted && plain )
+				throw refuse("The snapshot " + snapshot + " mixes plain and encrypted files");
+			if( encrypted && key == null )
+				throw refuse("The snapshot " + snapshot + " is encrypted: the snapshot key is required to restore it");
+			if( plain && key != null )
+				throw refuse("The snapshot " + snapshot + " is not encrypted: with a snapshot key, only encrypted snapshots are restored");
+			
 			Data all = Data.map();
 			for( String file : files )
 			{
-				if( file.endsWith(".enc") && key == null )
-					throw new IllegalStateException("The snapshot " + snapshot + " is encrypted: the snapshot key is required to restore it");
-				
 				try
 				{
 					if( file.endsWith(".json") )
@@ -159,8 +205,8 @@ public class DefaultSnapshot extends Manager<Snapshot>
 					else if( file.endsWith(".enc") )
 						all.put(file.substring(0, file.length() - 4), Json.decode(new String(Manager.of(Security.class).decrypt(store.getString(snapshot + "/" + file), key), StandardCharsets.UTF_8)));
 				}
-				catch(SecurityException e) { throw new IllegalStateException("The snapshot " + snapshot + " cannot be decrypted with the snapshot key"); }
-				catch(Exception e) { throw new IllegalStateException("The snapshot " + snapshot + " cannot be read: " + file); }
+				catch(SecurityException e) { throw refuse("The snapshot " + snapshot + " cannot be decrypted with the snapshot key"); }
+				catch(Exception e) { throw refuse("The snapshot " + snapshot + " cannot be read: " + file); }
 			}
 			
 			return Manager.of(Executor.class).background(() ->
@@ -363,7 +409,9 @@ public class DefaultSnapshot extends Manager<Snapshot>
 			.summary("Persistent snapshot")
 			.description("Manages system snapshots in a specified local directory and stores data as separate JSON files for each plugin. "
 				+ "When a snapshot key is given at creation (AEONICS_SECURITY_SNAPSHOT_KEY), every file is encrypted with it, "
-				+ "and an encrypted snapshot can only be restored with the same key. Without a key, snapshots are written in plain text.")
+				+ "and only snapshots encrypted with the same key are restored. Without a key, snapshots are written in plain text, "
+				+ "and encrypted ones cannot be restored. The encryption key is derived with the password hash, its rounds and pepper "
+				+ "as given at start: changing them makes the encrypted snapshots unreadable, as it does the passwords.")
 			.config(Snapshot.class, new Parameter("path")
 				.summary("Snapshot folder path")
 				.description("The path to the snapshot folder. It is required: an empty or blank path is refused.")
@@ -377,10 +425,7 @@ public class DefaultSnapshot extends Manager<Snapshot>
 				// so that it does not get snapshotted and is not readable or
 				// settable other than from here
 				if( config.isMap("parameters") && !config.get("parameters").isEmpty("key") )
-				{
-					try { ((Implementation)instance).key = MessageDigest.getInstance("SHA-256").digest(config.get("parameters").asString("key").getBytes(StandardCharsets.UTF_8)); }
-					catch(Exception e) { throw new IllegalStateException("The snapshot key cannot be derived"); }
-				}
+					((Implementation)instance).passphrase = config.get("parameters").asString("key").getBytes(StandardCharsets.UTF_8);
 				else
 					Manager.of(Logger.class).warning(Snapshot.class, "No snapshot key configured: snapshots are written in plain text. Set AEONICS_SECURITY_SNAPSHOT_KEY for production use.");
 			});
