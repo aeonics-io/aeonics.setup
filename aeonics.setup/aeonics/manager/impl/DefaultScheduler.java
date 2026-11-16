@@ -55,14 +55,26 @@ public class DefaultScheduler extends Manager<Scheduler>
 				{
 					if( c == null ) continue;
 					
-					ZonedDateTime future = c.next(false);
-					if( future == null ) continue;
-					
-					if( future.isEqual(now) || future.isBefore(now) )
+					// a cron whose schedule throws is skipped for this pass, without running its task: the other ones go on
+					ZonedDateTime future;
+					try
 					{
-						Manager.of(Logger.class).finest(Scheduler.class, "Task {} ({}) is executed now", c.id(), c.name());
-						Manager.of(Executor.class).normal(() -> c.accept(now));
-						future = c.next(true);
+						future = c.next(false);
+						if( future == null ) continue;
+						
+						if( future.isEqual(now) || future.isBefore(now) )
+						{
+							// the next occurrence is computed before the task runs, so a failure does not run it again on every pass
+							future = c.next(true);
+							Manager.of(Logger.class).finest(Scheduler.class, "Task {} ({}) is executed now", c.id(), c.name());
+							Manager.of(Executor.class).normal(() -> c.accept(now));
+						}
+					}
+					catch(Exception e)
+					{
+						Manager.of(Logger.class).warning(Scheduler.class, "Task {} ({}) skipped: its next occurrence cannot be computed", c.id(), c.name());
+						Manager.of(Logger.class).fine(Scheduler.class, e);
+						continue;
 					}
 					
 					if( next == null || (future != null && future.isBefore(next)) )
@@ -169,8 +181,9 @@ public class DefaultScheduler extends Manager<Scheduler>
 				}
 				else
 				{
+					// the lifecycle handlers are global: an instance replaced as the scheduler before the phase does not start
 					Lifecycle.before(Lifecycle.Phase.RUN, Callback.once(() -> {
-						origin.start();
+						if( Manager.of(Scheduler.class) == instance ) origin.start();
 					}));
 				}
 			});

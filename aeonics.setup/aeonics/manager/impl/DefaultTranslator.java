@@ -189,13 +189,14 @@ public class DefaultTranslator extends Manager<Translator>
 				.format(Parameter.Format.TEXT)
 				.optional(true)
 				.defaultValue("translations"))
+			// the parameters are set on the instance before these handlers run: a null language is its default parameter
 			.onCreate((data, instance) ->
 			{
-				if( !data.isEmpty("default") ) instance.language(data.asString("default"));
+				instance.language(null);
 			})
 			.onUpdate((data, instance) ->
 			{
-				if( !data.isEmpty("default") ) instance.language(data.asString("default"));
+				if( data.isMap("parameters") && data.get("parameters").containsKey("default") ) instance.language(null);
 			});
 	}
 }
