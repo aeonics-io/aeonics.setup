@@ -87,17 +87,6 @@ public class DefaultSnapshot extends Manager<Snapshot>
 			return key;
 		}
 		
-		/**
-		 * Logs why a snapshot is refused, and returns the error to throw: the caller of a restore may not show the reason.
-		 * @param message the reason
-		 * @return the error to throw
-		 */
-		private static IllegalStateException refuse(String message)
-		{
-			Manager.of(Logger.class).warning(Snapshot.class, message);
-			return new IllegalStateException(message);
-		}
-		
 		public Task<String> create(String suffix)
 		{
 			Storage.Type store = requireStore();
@@ -189,11 +178,11 @@ public class DefaultSnapshot extends Manager<Snapshot>
 			boolean encrypted = files.stream().anyMatch(file -> file.endsWith(".enc"));
 			boolean plain = files.stream().anyMatch(file -> file.endsWith(".json"));
 			if( encrypted && plain )
-				throw refuse("The snapshot " + snapshot + " mixes plain and encrypted files");
+				throw new IllegalStateException("The snapshot " + snapshot + " mixes plain and encrypted files");
 			if( encrypted && key == null )
-				throw refuse("The snapshot " + snapshot + " is encrypted: the snapshot key is required to restore it");
+				throw new IllegalStateException("The snapshot " + snapshot + " is encrypted: the snapshot key is required to restore it");
 			if( plain && key != null )
-				throw refuse("The snapshot " + snapshot + " is not encrypted: with a snapshot key, only encrypted snapshots are restored");
+				throw new IllegalStateException("The snapshot " + snapshot + " is not encrypted: with a snapshot key, only encrypted snapshots are restored");
 			
 			Data all = Data.map();
 			for( String file : files )
@@ -205,8 +194,8 @@ public class DefaultSnapshot extends Manager<Snapshot>
 					else if( file.endsWith(".enc") )
 						all.put(file.substring(0, file.length() - 4), Json.decode(new String(Manager.of(Security.class).decrypt(store.getString(snapshot + "/" + file), key), StandardCharsets.UTF_8)));
 				}
-				catch(SecurityException e) { throw refuse("The snapshot " + snapshot + " cannot be decrypted with the snapshot key"); }
-				catch(Exception e) { throw refuse("The snapshot " + snapshot + " cannot be read: " + file); }
+				catch(SecurityException e) { throw new IllegalStateException("The snapshot " + snapshot + " cannot be decrypted with the snapshot key"); }
+				catch(Exception e) { throw new IllegalStateException("The snapshot " + snapshot + " cannot be read: " + file); }
 			}
 			
 			return Manager.of(Executor.class).background(() ->
