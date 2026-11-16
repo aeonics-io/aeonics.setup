@@ -241,7 +241,14 @@ public class Main extends Plugin
 		if( snapshot != null )
 		{
 			try { Manager.of(Snapshot.class).restore(snapshot).await(); }
-			catch(Exception e) { Manager.of(Logger.class).severe(Snapshot.class, e); }
+			catch(Exception e)
+			{
+				// starting without the data of the snapshot would initialize a fresh system beside it (a new admin,
+				// default policies) and snapshot that empty state: the boot stops instead. The reason goes to the console
+				// logger directly, the configured logger publishes asynchronously and would not have the time to.
+				Logger.CONSOLE.severe(Snapshot.class, "The snapshot {} cannot be restored, the boot is stopped: {}", snapshot, e.getMessage());
+				System.exit(1);
+			}
 		}
 		else
 			Manager.of(Logger.class).fine(Snapshot.class, "No snapshot to restore");
