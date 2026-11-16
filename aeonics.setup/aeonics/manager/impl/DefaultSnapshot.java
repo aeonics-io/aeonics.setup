@@ -3,14 +3,13 @@ package aeonics.manager.impl;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Path;
-import java.nio.file.Paths;
 import java.time.ZoneId;
 import java.time.ZonedDateTime;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
@@ -139,14 +138,7 @@ public class DefaultSnapshot extends Manager<Snapshot>
 						}
 					}
 					
-					byte[] key = key();
-					for( Map.Entry<String, Data> files : all.entrySet() )
-					{
-						if( key == null )
-							store.put(name + "/" + files.getKey() + ".json", files.getValue());
-						else
-							store.put(name + "/" + files.getKey() + ".enc", Manager.of(Security.class).encrypt(files.getValue().toString().getBytes(StandardCharsets.UTF_8), key));
-					}
+					write(store, name, all);
 					
 					long end = System.currentTimeMillis();
 					Manager.of(Logger.class).fine(Snapshot.class, "Snapshot creation completed in " + (end-start) + "ms");
@@ -164,38 +156,12 @@ public class DefaultSnapshot extends Manager<Snapshot>
 			Manager.of(Logger.class).info(Snapshot.class, "Restoring snapshot {}", snapshot);
 			long start = System.currentTimeMillis();
 			
-			Collection<String> files = store.tree(snapshot);
-			if( files == null || files.size() == 0 )
+			// every file is read before any handler runs: a snapshot that cannot be read changes nothing
+			Data all = read(store, snapshot);
+			if( all.size() == 0 )
 			{
 				Manager.of(Logger.class).fine(Snapshot.class, "Snapshot {} does not contain anything to restore", snapshot);
 				return Manager.of(Executor.class).normalResolved((Void)null);
-			}
-			
-			// every file is read before any handler runs: a snapshot that cannot be read changes nothing. A snapshot is
-			// either all plain or all encrypted, and with a snapshot key only an encrypted one is accepted, so that its
-			// files cannot be replaced by plain ones
-			byte[] key = key();
-			boolean encrypted = files.stream().anyMatch(file -> file.endsWith(".enc"));
-			boolean plain = files.stream().anyMatch(file -> file.endsWith(".json"));
-			if( encrypted && plain )
-				throw new IllegalStateException("The snapshot " + snapshot + " mixes plain and encrypted files");
-			if( encrypted && key == null )
-				throw new IllegalStateException("The snapshot " + snapshot + " is encrypted: the snapshot key is required to restore it");
-			if( plain && key != null )
-				throw new IllegalStateException("The snapshot " + snapshot + " is not encrypted: with a snapshot key, only encrypted snapshots are restored");
-			
-			Data all = Data.map();
-			for( String file : files )
-			{
-				try
-				{
-					if( file.endsWith(".json") )
-						all.put(file.substring(0, file.length() - 5), store.getData(snapshot + "/" + file));
-					else if( file.endsWith(".enc") )
-						all.put(file.substring(0, file.length() - 4), Json.decode(new String(Manager.of(Security.class).decrypt(store.getString(snapshot + "/" + file), key), StandardCharsets.UTF_8)));
-				}
-				catch(SecurityException e) { throw new IllegalStateException("The snapshot " + snapshot + " cannot be decrypted with the snapshot key"); }
-				catch(Exception e) { throw new IllegalStateException("The snapshot " + snapshot + " cannot be read: " + file); }
 			}
 			
 			return Manager.of(Executor.class).background(() ->
@@ -262,68 +228,166 @@ public class DefaultSnapshot extends Manager<Snapshot>
 			return list().contains(snapshot);
 		}
 		
-		public void upload(byte[] snapshot)
+		/**
+		 * Reads every module of a stored snapshot. A snapshot is either all plain or all encrypted, and with a snapshot
+		 * key only an encrypted one is accepted, so that its files cannot be replaced by plain ones.
+		 * @param store the snapshot store
+		 * @param snapshot the snapshot name
+		 * @return the content of each module, by module name
+		 * @throws IllegalStateException if the snapshot cannot be read
+		 */
+		private Data read(Storage.Type store, String snapshot)
 		{
-			Storage.Type store = requireStore();
-			try( ByteArrayInputStream bais = new ByteArrayInputStream(snapshot) )
+			Collection<String> files = store.tree(snapshot);
+			Data all = Data.map();
+			if( files == null ) return all;
+			
+			byte[] key = key();
+			boolean encrypted = files.stream().anyMatch(file -> file.endsWith(".enc"));
+			boolean plain = files.stream().anyMatch(file -> file.endsWith(".json"));
+			if( encrypted && plain )
+				throw new IllegalStateException("The snapshot " + snapshot + " mixes plain and encrypted files");
+			if( encrypted && key == null )
+				throw new IllegalStateException("The snapshot " + snapshot + " is encrypted: the snapshot key is required to restore it");
+			if( plain && key != null )
+				throw new IllegalStateException("The snapshot " + snapshot + " is not encrypted: with a snapshot key, only encrypted snapshots are restored");
+			
+			for( String file : files )
 			{
-				String snapshotName = null;
-				ZipEntry ze;
-				
-				// first pass : check integrity and content
-				try( ZipInputStream zip = new ZipInputStream(bais) )
-				{	
-					while( (ze = zip.getNextEntry()) != null )
-					{
-						Path p = Paths.get(ze.getName()).normalize();
-						if( p.getNameCount() < 2 )
-						{
-							if( !ze.isDirectory() ) throw new IllegalArgumentException("The snapshot must contain only the root snapshot folder and no extra files on the side");
-							if( snapshotName != null ) throw new IllegalArgumentException("The snapshot can only contain one root folder");
-							snapshotName = p.toString();
-						}
-					}
-					
-					if( snapshotName == null ) 
-						throw new IllegalArgumentException("The snapshot must contain one root folder with the snapshot content");
-					if( !snapshotName.matches("^\\d{4}-\\d{2}-\\d{2}T\\d{2}-\\d{2}-\\d{2}Z_[a-zA-Z0-9]{0,30}") )
-						throw new IllegalArgumentException("The snapshot root folder name is not valid");
-					if( exists(snapshotName) )
-						throw new IllegalArgumentException("Duplicate snapshot name. Remove the old one before uploading.");
-				}
-				
-				bais.reset();
-				
-				// second pass : copy to storage
-				try( ZipInputStream zip = new ZipInputStream(bais) )
+				try
 				{
-					while( (ze = zip.getNextEntry()) != null )
-					{
-						Path p = Paths.get(ze.getName()).normalize();
-						if( p.getNameCount() < 2 || ze.isDirectory() ) continue;
-						
-						store.put(p.toString(), zip.readAllBytes());
-					}
+					if( file.endsWith(".json") )
+						all.put(file.substring(0, file.length() - 5), store.getData(snapshot + "/" + file));
+					else if( file.endsWith(".enc") )
+						all.put(file.substring(0, file.length() - 4), Json.decode(new String(Manager.of(Security.class).decrypt(store.getString(snapshot + "/" + file), key), StandardCharsets.UTF_8)));
 				}
+				catch(SecurityException e) { throw new IllegalStateException("The snapshot " + snapshot + " cannot be decrypted with the snapshot key"); }
+				catch(Exception e) { throw new IllegalStateException("The snapshot " + snapshot + " cannot be read: " + file); }
 			}
-			// the validation messages are written for the uploader
-			catch(IllegalArgumentException e) { throw e; }
-			catch(Exception e) { throw new RuntimeException(e); }
+			return all;
 		}
 		
-		public byte[] download(String name)
+		public void upload(byte[] snapshot, String key)
+		{
+			Storage.Type store = requireStore();
+			if( snapshot == null ) throw new IllegalArgumentException("The snapshot must contain one root folder with the snapshot content");
+			
+			// the whole zip is read and checked before anything is stored: one root folder, listed as a folder entry
+			// of its own and named as a created snapshot, holding the module files only, all plain or all encrypted
+			String root = null;
+			Map<String, byte[]> files = new LinkedHashMap<>();
+			try( ZipInputStream zip = new ZipInputStream(new ByteArrayInputStream(snapshot)) )
+			{
+				ZipEntry ze;
+				while( (ze = zip.getNextEntry()) != null )
+				{
+					String name = ze.getName();
+					if( ze.isDirectory() )
+					{
+						if( name.indexOf('/') != name.length() - 1 ) throw new IllegalArgumentException("The snapshot must contain only the root snapshot folder and its files");
+						if( root != null ) throw new IllegalArgumentException("The snapshot can only contain one root folder");
+						root = name.substring(0, name.length() - 1);
+					}
+					else if( files.put(name, zip.readAllBytes()) != null )
+						throw new IllegalArgumentException("The snapshot contains the same file twice: " + name);
+				}
+			}
+			catch(IllegalArgumentException e) { throw e; }
+			catch(Exception e) { throw new IllegalArgumentException("The snapshot is not a valid zip file"); }
+			
+			if( root == null ) 
+				throw new IllegalArgumentException("The snapshot must contain one root folder with the snapshot content");
+			if( !root.matches("^\\d{4}-\\d{2}-\\d{2}T\\d{2}-\\d{2}-\\d{2}Z_[a-zA-Z0-9]{0,30}") )
+				throw new IllegalArgumentException("The snapshot root folder name is not valid");
+			if( exists(root) )
+				throw new IllegalArgumentException("Duplicate snapshot name. Remove the old one before uploading.");
+			
+			boolean encrypted = false, plain = false;
+			Data all = Data.map();
+			for( Map.Entry<String, byte[]> entry : files.entrySet() )
+			{
+				String name = entry.getKey();
+				if( !name.startsWith(root + "/") ) throw new IllegalArgumentException("The snapshot must contain only the root snapshot folder and its files");
+				String file = name.substring(root.length() + 1);
+				if( !file.matches("[a-zA-Z0-9][a-zA-Z0-9._-]*\\.(json|enc)") ) throw new IllegalArgumentException("The snapshot contains a file that is not a snapshot file: " + file);
+				
+				Data data;
+				if( file.endsWith(".enc") )
+				{
+					encrypted = true;
+					if( key == null || key.isBlank() ) throw new IllegalArgumentException("The snapshot is encrypted: its key is required to upload it");
+					try { data = Json.decode(new String(Manager.of(Security.class).decrypt(new String(entry.getValue(), StandardCharsets.UTF_8), key.getBytes(StandardCharsets.UTF_8)), StandardCharsets.UTF_8)); }
+					catch(SecurityException e) { throw new IllegalArgumentException("The snapshot cannot be decrypted with the given key"); }
+					catch(Exception e) { data = null; }
+					file = file.substring(0, file.length() - 4);
+				}
+				else
+				{
+					plain = true;
+					try { data = Json.decode(new String(entry.getValue(), StandardCharsets.UTF_8)); }
+					catch(Exception e) { data = null; }
+					file = file.substring(0, file.length() - 5);
+				}
+				
+				if( data == null || !data.isMap() ) throw new IllegalArgumentException("The snapshot contains a file that is not a snapshot file: " + name);
+				if( all.containsKey(file) ) throw new IllegalArgumentException("The snapshot contains the same module twice: " + file);
+				all.put(file, data);
+			}
+			if( encrypted && plain )
+				throw new IllegalArgumentException("The snapshot mixes plain and encrypted files");
+			if( all.size() == 0 )
+				throw new IllegalArgumentException("The snapshot contains no snapshot file");
+			
+			// stored as this system stores its own snapshots; a snapshot that cannot be stored entirely is removed
+			try { write(store, root, all); }
+			catch(Exception e)
+			{
+				try { store.remove(root); } catch(Exception x) { /* nothing more can be done */ }
+				throw new RuntimeException("The snapshot could not be stored", e);
+			}
+		}
+		
+		/**
+		 * Writes the modules of a snapshot as this system stores its snapshots: encrypted with the snapshot key, or
+		 * plain without one.
+		 * @param store the snapshot store
+		 * @param name the snapshot name
+		 * @param all the content of each module, by module name
+		 */
+		private void write(Storage.Type store, String name, Data all)
+		{
+			byte[] key = key();
+			for( Map.Entry<String, Data> module : all.entrySet() )
+			{
+				if( key == null )
+					store.put(name + "/" + module.getKey() + ".json", module.getValue());
+				else
+					store.put(name + "/" + module.getKey() + ".enc", Manager.of(Security.class).encrypt(module.getValue().toString().getBytes(StandardCharsets.UTF_8), key));
+			}
+		}
+		
+		public byte[] download(String name, String key)
 		{
 			Storage.Type store = requireStore();
 			if( !exists(name) ) throw new IllegalArgumentException("Invalid snapshot " + name);
 			
+			// read with the snapshot key of this system, written again for the transfer
+			Data all = read(store, name);
 			ByteArrayOutputStream file = new ByteArrayOutputStream();
 			try( ZipOutputStream zip = new ZipOutputStream(file) )
 			{
 				zip.putNextEntry(new ZipEntry(name + "/"));
-				for( String path : store.list(name + "/") )
+				for( Map.Entry<String, Data> module : all.entrySet() )
 				{
-					zip.putNextEntry(new ZipEntry(path));
-					zip.write(store.get(path));
+					byte[] content = module.getValue().toString().getBytes(StandardCharsets.UTF_8);
+					if( key == null || key.isBlank() )
+						zip.putNextEntry(new ZipEntry(name + "/" + module.getKey() + ".json"));
+					else
+					{
+						zip.putNextEntry(new ZipEntry(name + "/" + module.getKey() + ".enc"));
+						content = Manager.of(Security.class).encrypt(content, key.getBytes(StandardCharsets.UTF_8)).getBytes(StandardCharsets.US_ASCII);
+					}
+					zip.write(content);
 				}
 				zip.finish();
 			}
@@ -400,7 +464,9 @@ public class DefaultSnapshot extends Manager<Snapshot>
 				+ "When a snapshot key is given at creation (AEONICS_SECURITY_SNAPSHOT_KEY), every file is encrypted with it, "
 				+ "and only snapshots encrypted with the same key are restored. Without a key, snapshots are written in plain text, "
 				+ "and encrypted ones cannot be restored. The encryption key is derived with the password hash, its rounds and pepper "
-				+ "as given at start: changing them makes the encrypted snapshots unreadable, as it does the passwords.")
+				+ "as given at start: changing them makes the encrypted snapshots unreadable, as it does the passwords. "
+				+ "A download is written again for the transfer, encrypted with a key chosen for it or in plain text, and an upload "
+				+ "is decrypted with its transfer key and stored as this system stores its snapshots, so the snapshot key is never needed.")
 			.config(Snapshot.class, new Parameter("path")
 				.summary("Snapshot folder path")
 				.description("The path to the snapshot folder. It is required: an empty or blank path is refused.")
