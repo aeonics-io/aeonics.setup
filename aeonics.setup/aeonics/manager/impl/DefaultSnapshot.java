@@ -153,57 +153,66 @@ public class DefaultSnapshot extends Manager<Snapshot>
 			if( !list().contains(snapshot) )
 				throw new IllegalArgumentException("Invalid snapshot " + snapshot);
 			
+			// one restore at a time, the next one is refused while this one runs
+			beginRestore();
+			
 			Manager.of(Logger.class).info(Snapshot.class, "Restoring snapshot {}", snapshot);
 			long start = System.currentTimeMillis();
 			
 			// every file is read before any handler runs: a snapshot that cannot be read changes nothing
-			Data all = read(store, snapshot);
+			Data all;
+			try { all = read(store, snapshot); }
+			catch(RuntimeException e) { endRestore(); throw e; }
 			if( all.size() == 0 )
 			{
+				endRestore();
 				Manager.of(Logger.class).fine(Snapshot.class, "Snapshot {} does not contain anything to restore", snapshot);
 				return Manager.of(Executor.class).normalResolved((Void)null);
 			}
 			
-			return Manager.of(Executor.class).background(() ->
+			try
 			{
-				Thread thread = Thread.currentThread();
-				String threadName = thread.getName();
-				thread.setName(threadName + " :: Restore");
-				try
+				return Manager.of(Executor.class).background(() ->
 				{
-					// what must not run on a partially restored system is stopped before, and started again after
-					restoring(true);
-					beforeRestoreCallback.trigger(snapshot);
-					
-					for( Consumer<Data> handler : restoreCallback )
+					Thread thread = Thread.currentThread();
+					String threadName = thread.getName();
+					thread.setName(threadName + " :: Restore");
+					try
 					{
-						try
+						// what must not run on a partially restored system is stopped before, and started again after
+						beforeRestoreCallback.trigger(snapshot);
+						
+						for( Consumer<Data> handler : restoreCallback )
 						{
-							if( !(handler instanceof ModuleAwareBiConsumer) )
-								throw new IllegalStateException("Invalid snapshot restore handler");
-							
-							String module = ((ModuleAwareBiConsumer)handler).origin().getModule().getName();
-							if( !all.containsKey(module) ) continue;
-							
-							localRestore(handler, all.get(module));
+							try
+							{
+								if( !(handler instanceof ModuleAwareBiConsumer) )
+									throw new IllegalStateException("Invalid snapshot restore handler");
+								
+								String module = ((ModuleAwareBiConsumer)handler).origin().getModule().getName();
+								if( !all.containsKey(module) ) continue;
+								
+								localRestore(handler, all.get(module));
+							}
+							catch(Exception e)
+							{
+								Manager.of(Logger.class).warning(Snapshot.class, e);
+							}
 						}
-						catch(Exception e)
-						{
-							Manager.of(Logger.class).warning(Snapshot.class, e);
-						}
+						
+						long end = System.currentTimeMillis();
+						Manager.of(Logger.class).fine(Snapshot.class, "Snapshot restoration completed in " + (end-start) + "ms");
+						Manager.of(Config.class).set(Snapshot.class, "current", snapshot);
 					}
-					
-					long end = System.currentTimeMillis();
-					Manager.of(Logger.class).fine(Snapshot.class, "Snapshot restoration completed in " + (end-start) + "ms");
-					Manager.of(Config.class).set(Snapshot.class, "current", snapshot);
-				}
-				finally
-				{
-					restoring(false);
-					afterRestoreCallback.trigger(snapshot);
-					thread.setName(threadName);
-				}
-			});
+					finally
+					{
+						endRestore();
+						afterRestoreCallback.trigger(snapshot);
+						thread.setName(threadName);
+					}
+				});
+			}
+			catch(RuntimeException e) { endRestore(); throw e; }
 		}
 
 		public Collection<String> list()

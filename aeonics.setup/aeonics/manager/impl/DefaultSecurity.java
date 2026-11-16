@@ -375,6 +375,9 @@ public class DefaultSecurity extends Manager<Security>
 		//
 		// =========================================
 
+		// the token methods log a fixed message when the token storage fails, never the error itself: a stored token
+		// is named after its value, and a storage error names the path
+		
 		/**
 		 * The tokens in use. Without token storage, this is the only copy.
 		 * With a token storage, this is a cache of the tokens recently used on this node.
@@ -402,7 +405,7 @@ public class DefaultSecurity extends Manager<Security>
 			}
 			catch(Exception e)
 			{
-				Manager.of(Logger.class).warning(Security.class, e);
+				Manager.of(Logger.class).warning(Security.class, "Token not generated");
 			}
 			return null;
 		}
@@ -431,7 +434,7 @@ public class DefaultSecurity extends Manager<Security>
 			}
 			catch(Exception e)
 			{
-				Manager.of(Logger.class).warning(Security.class, e);
+				Manager.of(Logger.class).warning(Security.class, "Token not authenticated");
 			}
 			return null;
 		}
@@ -466,7 +469,7 @@ public class DefaultSecurity extends Manager<Security>
 			}
 			catch(Exception e)
 			{
-				Manager.of(Logger.class).warning(Security.class, e);
+				Manager.of(Logger.class).warning(Security.class, "Token revocation incomplete: the token storage failed");
 			}
 		}
 
@@ -497,29 +500,17 @@ public class DefaultSecurity extends Manager<Security>
 						}
 						catch(Exception e)
 						{
-							Manager.of(Logger.class).warning(Security.class, "Stored token removed, it cannot be read: {}", unreadable(e));
+							Manager.of(Logger.class).warning(Security.class, "Stored token removed, it cannot be read");
 							try { storage.remove(token); }
-							catch(Exception x) { Manager.of(Logger.class).warning(Security.class, "Stored token that cannot be read could not be removed: {}", unreadable(x)); }
+							catch(Exception x) { Manager.of(Logger.class).warning(Security.class, "Stored token that cannot be read could not be removed"); }
 						}
 					}
 				}
 			}
 			catch(Exception e)
 			{
-				Manager.of(Logger.class).warning(Security.class, e);
+				Manager.of(Logger.class).warning(Security.class, "Tokens of the user not all cleared: the token storage failed");
 			}
-		}
-
-		/**
-		 * Describes why a stored token cannot be read, without its value: a stored token is named after its value, so
-		 * a storage error, which names the path, is never shown; only the refusal of incomplete token data is.
-		 * @param e the error
-		 * @return the reason to log
-		 */
-		private static String unreadable(Exception e)
-		{
-			if( e instanceof IllegalArgumentException ) return e.getMessage();
-			return "the token storage could not read it";
 		}
 		
 		public synchronized Collection<Token> listTokens(User.Type user)
@@ -552,14 +543,14 @@ public class DefaultSecurity extends Manager<Security>
 							Token t = new Token(m);
 							if( t.isFor(id) ) tokens.add(t);
 						}
-						catch(Exception e) { Manager.of(Logger.class).warning(Security.class, "Stored token skipped, it cannot be read: {}", unreadable(e)); }
+						catch(Exception e) { Manager.of(Logger.class).warning(Security.class, "Stored token skipped, it cannot be read"); }
 					}
 					return tokens;
 				}
 			}
 			catch(Exception e)
 			{
-				Manager.of(Logger.class).warning(Security.class, e);
+				Manager.of(Logger.class).warning(Security.class, "Tokens of the user not listed: the token storage failed");
 				return Collections.emptyList();
 			}
 		}
@@ -595,7 +586,7 @@ public class DefaultSecurity extends Manager<Security>
 				if( storage != null && now >= nextSync )
 				{
 					try { sync(storage); }
-					catch(Exception e) { Manager.of(Logger.class).warning(Security.class, e); }
+					catch(Exception e) { Manager.of(Logger.class).warning(Security.class, "Token storage synchronization failed"); }
 					nextSync = now + syncInterval();
 				}
 				if( now >= nextExpiry ) checkExpiry(storage, now);
@@ -633,7 +624,7 @@ public class DefaultSecurity extends Manager<Security>
 								if( !t.isValid() ) expire(storage, t.value());
 								else min.set(Math.min(min.get(), t.notAfter() - now));
 							}
-							catch(Exception e) { Manager.of(Logger.class).warning(Security.class, "Stored token not checked, it cannot be read: {}", unreadable(e)); }
+							catch(Exception e) { Manager.of(Logger.class).warning(Security.class, "Stored token not checked, it cannot be read"); }
 						}
 					}
 				}
@@ -651,7 +642,7 @@ public class DefaultSecurity extends Manager<Security>
 			Storage.Type storage = tokenStorage();
 			if( storage == null ) return;
 			try { sync(storage); }
-			catch(Exception e) { Manager.of(Logger.class).warning(Security.class, e); }
+			catch(Exception e) { Manager.of(Logger.class).warning(Security.class, "Token activity not written before the stop: the token storage failed"); }
 		}
 
 		private final Tracker<Void> throttleTracker = new Tracker<Void>("Security Auth Throttle Tracker")
