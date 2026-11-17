@@ -103,7 +103,10 @@ public class DefaultConfig extends Manager<Config>
 				Tuple<Data, Tuple<Callback<Tuple<String, Data>, Config>, Parameter>> v = store.computeIfAbsent(key, (k) -> new Tuple<>(null, new Tuple<>(null, new Parameter(name.toLowerCase(Locale.ROOT).replace('_', '.')).optional(true).snapshotable(false))));
 				
 				if( v.b.b.format().equals(Parameter.Format.JSON) && data.isString() )
-					data = Json.decode(data.asString());
+				{
+					try { data = Json.decode(data.asString()); }
+					catch(Exception e) { throw new IllegalArgumentException("Invalid value for parameter " + key + ": not a JSON value"); }
+				}
 					
 				if( !v.b.b.validate(data) ) throw new IllegalArgumentException("Invalid value for parameter " + key);
 				Data old = v.a;
