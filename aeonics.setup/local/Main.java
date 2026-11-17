@@ -36,10 +36,6 @@ public class Main extends Plugin
 	private String adminMfa = null;
 	private String snapshotKey = null;
 	
-	/** the boot secrets, read from the system properties or the environment, never kept in the configuration */
-	private static final String[] SECRETS = { "AEONICS_SECURITY_ADMIN_HASH", "AEONICS_SECURITY_ADMIN_SALT", "AEONICS_SECURITY_VAULT_SALT",
-		"AEONICS_SECURITY_HASH_PEPPER", "AEONICS_SECURITY_ADMIN_MFA", "AEONICS_SECURITY_SNAPSHOT_KEY" };
-	
 	public Main()
 	{
 		// allow the user to provide the default hash/salt for the admin password
@@ -145,10 +141,6 @@ public class Main extends Plugin
 		
 		manager(Config.class, DefaultConfig.class, false, null);
 		
-		// the configuration imports the environment: the boot secrets are read from there directly and must not be readable as configuration
-		for( String secret : SECRETS )
-			Manager.of(Config.class).remove(Config.sanitize(secret));
-		
 		if( Manager.of(Executor.class) == Executor.SYNCHRONOUS )
 		{
 			Executor instance = new DefaultExecutor().template().create().name("Executor Manager");
@@ -237,8 +229,8 @@ public class Main extends Plugin
 	
 	private void beforeConfig()
 	{
-		String snapshot = System.getProperty("AEONICS_MANAGER_SNAPSHOT_CURRENT");
-		if( snapshot == null || snapshot.isBlank() ) snapshot = System.getenv("AEONICS_MANAGER_SNAPSHOT_CURRENT");
+		String snapshot = System.getProperty("AEONICS_MANAGER_SNAPSHOT__CURRENT");
+		if( snapshot == null || snapshot.isBlank() ) snapshot = System.getenv("AEONICS_MANAGER_SNAPSHOT__CURRENT");
 		if( snapshot == null || snapshot.isBlank() ) snapshot = Manager.of(Snapshot.class).latest();
 		
 		// restore the latest snapshot
@@ -327,7 +319,7 @@ public class Main extends Plugin
 				System.out.println("\tUsername: " + user.login());
 				System.out.println("\tPassword: " + password);
 				System.out.println("To reuse this password without snapshot, set these environment variables:");
-				System.out.println("\tAEONICS_MANAGER_SECURITY_DEFAULTADMIN=" + user.login());
+				System.out.println("\tAEONICS_MANAGER_SECURITY__DEFAULTADMIN=" + user.login());
 				System.out.println("\tAEONICS_SECURITY_ADMIN_HASH=" + adminHash);
 				System.out.println("\tAEONICS_SECURITY_ADMIN_SALT=" + adminSalt);
 			}
