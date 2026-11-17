@@ -66,8 +66,10 @@ public class DefaultTimeout extends Manager<Timeout>
 							if( d < 0 ) { targets.remove(t); continue; }
 							if( d > 0 ) { if( at == -1 || (System.currentTimeMillis() + d) < at ) at = System.currentTimeMillis() + d; continue; }
 							// d == 0
+							// the handlers are called with the target, or without one for a tracker created without a target;
+							// a tracker whose target was garbage collected is dropped silently
 							Object target = t.target();
-							if( target != null )
+							if( target != null || !t.lost() )
 							{
 								// this code is running in the background executor
 								// so trigger the event in the normal executor
