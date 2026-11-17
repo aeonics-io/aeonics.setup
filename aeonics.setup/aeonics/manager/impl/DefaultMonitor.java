@@ -265,7 +265,8 @@ public class DefaultMonitor extends Manager<Monitor>
 				+ "and include a \"" + Implementation.COUNT + "\" property for the number of occurences and a \"" + Implementation.TOTAL + "\" property for the accumulated value.")
 			.config(Monitor.class, new Parameter("window")
 				.summary("Time window")
-				.description("The amount of time in milliseconds to keep track of metrics and then reset to 0, at least 1000 (the metrics are collected every whole second of the window). "
+				.description("The amount of time in milliseconds to keep track of metrics and then reset to 0, at least 1000. "
+					+ "The metrics are collected every N seconds, where N is the window divided by 1000, rounded down (a window of 1500 collects every second). "
 					+ "If this value is modified, the window will be applied after the end of the current window.")
 				.rule((String value) -> StringUtils.isDigit(value) && value.length() <= 18 && Long.parseLong(value) >= 1000)
 				.format(Parameter.Format.NUMBER)
