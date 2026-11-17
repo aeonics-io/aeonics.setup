@@ -451,8 +451,8 @@ public class DefaultNetwork extends Manager<Network>
 			this.clientMode = clientMode;
 			cnx.add(new WeakReference<>(this));
 			
-			// time to first activity is limited to 5sec so we decrease the 'lastActivity' accordingly 
-			lastActivity = System.currentTimeMillis() - Math.max(5000, ttl-5000);
+			// time to first activity is limited to 5sec (or the ttl when shorter) so we decrease the 'lastActivity' accordingly
+			lastActivity = System.currentTimeMillis() - Math.max(0, ttl-5000);
 			Manager.of(Timeout.class).refresh();
 		}
 		
@@ -784,7 +784,41 @@ public class DefaultNetwork extends Manager<Network>
 			} finally { writing.unlock(); }
 		}
 
-		public void close() throws IOException { source.close(); }
+		/**
+		 * Closes the connection once what was written before is sent: the writes deferred during a handshake go
+		 * out first, then the close_notify. A write blocked on a peer that does not read holds the write lock, and only
+		 * closing the connection releases it: the close waits for that lock for one second at most, and the
+		 * close_notify is a single attempt. A flush to a peer that does not read ends with the idle timeout of the
+		 * connection, so the close completes within that timeout.
+		 */
+		public void close() throws IOException
+		{
+			try
+			{
+				if( writing.tryLock(1, TimeUnit.SECONDS) )
+				{
+					try
+					{
+						processBufferedWrites();
+						writeBuffer.clear();
+						
+						ssl.closeOutbound();
+						try( TLS_Buffer buffer = TLS_BufferPool.poll() )
+						{
+							while( !ssl.isOutboundDone() )
+								if( ssl.wrap(EMPTY, buffer.get()).bytesProduced() == 0 ) break;
+							ByteBuffer notify = buffer.get().flip();
+							SocketChannel c = source instanceof ConnectionImplementation ? ((ConnectionImplementation)source).channel() : null;
+							if( c != null && notify.hasRemaining() )
+								synchronized(c) { c.write(notify); }
+						}
+					}
+					finally { writing.unlock(); }
+				}
+			}
+			catch(Exception e) { /* the connection closes anyway */ }
+			finally { source.close(); }
+		}
 
 		public boolean isSecure() { return true; }
 
@@ -917,24 +951,24 @@ public class DefaultNetwork extends Manager<Network>
 				{
 					SSLEngineResult status = ssl.unwrap(encrypted.get(), decrypted.get());
 
-					switch( status.getHandshakeStatus() )
+					// handshake tasks and answers can happen at any time; the unwrap status is kept for the data below
+					HandshakeStatus handshake = status.getHandshakeStatus();
+					if( handshake == HandshakeStatus.NEED_TASK )
 					{
-						case NEED_TASK:
+						Runnable task;
+						while((task = ssl.getDelegatedTask()) != null )
+							task.run();
+						handshake = ssl.getHandshakeStatus();
+					}
+					while( handshake == HandshakeStatus.NEED_WRAP )
+					{
+						try( TLS_Buffer encrypted = TLS_BufferPool.poll() )
 						{
-							// handshake task can happen at any time
-							Runnable task;
-							while((task = ssl.getDelegatedTask()) != null )
-								task.run();
+							SSLEngineResult wrapped = ssl.wrap(EMPTY, encrypted.get());
+							source.write(encrypted.get().flip());
+							if( wrapped.bytesProduced() == 0 ) break;
+							handshake = wrapped.getHandshakeStatus();
 						}
-						case NEED_WRAP:
-						{
-							try( TLS_Buffer encrypted = TLS_BufferPool.poll() )
-							{
-								status = ssl.wrap(EMPTY, encrypted.get());
-								source.write(encrypted.get().flip());
-							}
-						}
-						default: break;
 					}
 					
 					switch( status.getStatus() )
