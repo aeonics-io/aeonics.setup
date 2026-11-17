@@ -735,11 +735,14 @@ public class DefaultNetwork extends Manager<Network>
 					}
 					case NEED_WRAP:
 					{
+						// every wrap and its send hold the write lock, so that records reach the wire in sequence
+						writing.lock();
 						try( TLS_Buffer encrypted = TLS_BufferPool.poll() )
 						{
 							status = ssl.wrap(EMPTY, encrypted.get());
 							source.write(encrypted.get().flip());
 						}
+						finally { writing.unlock(); }
 						break;
 					}
 					case NEED_UNWRAP:
@@ -962,6 +965,8 @@ public class DefaultNetwork extends Manager<Network>
 					}
 					while( handshake == HandshakeStatus.NEED_WRAP )
 					{
+						// every wrap and its send hold the write lock, so that records reach the wire in sequence
+						writing.lock();
 						try( TLS_Buffer encrypted = TLS_BufferPool.poll() )
 						{
 							SSLEngineResult wrapped = ssl.wrap(EMPTY, encrypted.get());
@@ -969,6 +974,7 @@ public class DefaultNetwork extends Manager<Network>
 							if( wrapped.bytesProduced() == 0 ) break;
 							handshake = wrapped.getHandshakeStatus();
 						}
+						finally { writing.unlock(); }
 					}
 					
 					switch( status.getStatus() )

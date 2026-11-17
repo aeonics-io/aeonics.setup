@@ -479,11 +479,10 @@ public class Main extends Plugin
 				Parameter definition = Manager.of(Config.class).definition(type, name);
 				// not snapshotable values are left out entirely, name included
 				if( definition == null || !definition.snapshotable() ) return;
+				// the summary and the description come from the declaration, never from a snapshot
 				config.add(Data.map()
 					.put("name", Config.implodeName(type, subentry.getKey()))
 					.put("value", subentry.getValue())
-					.put("summary", definition.summary())
-					.put("description", definition.description())
 				);
 			});
 		});
@@ -517,9 +516,6 @@ public class Main extends Plugin
 				try
 				{
 					c.set(entry.asString("name"), entry.get("value"));
-					c.definition(entry.asString("name"))
-						.description(entry.asString("description"))
-						.summary(entry.asString("summary"));
 				}
 				catch(IllegalArgumentException e) { Manager.of(Logger.class).warning(Snapshot.class, "Configuration value not restored, {}: the current value is kept", e.getMessage()); }
 				catch(Exception e) { Manager.of(Logger.class).config(Snapshot.class, e); }
