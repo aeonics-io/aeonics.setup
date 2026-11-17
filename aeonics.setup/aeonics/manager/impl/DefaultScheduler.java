@@ -55,7 +55,7 @@ public class DefaultScheduler extends Manager<Scheduler>
 				{
 					if( c == null ) continue;
 					
-					// a cron whose schedule throws is skipped for this pass, without running its task: the other ones go on
+					// a cron whose next occurrence cannot be computed is unregistered without running its task: the other ones go on
 					ZonedDateTime future;
 					try
 					{
@@ -72,8 +72,11 @@ public class DefaultScheduler extends Manager<Scheduler>
 					}
 					catch(Exception e)
 					{
-						Manager.of(Logger.class).warning(Scheduler.class, "Task {} ({}) skipped: its next occurrence cannot be computed", c.id(), c.name());
+						Manager.of(Logger.class).warning(Scheduler.class, "Task {} ({}) unregistered: its next occurrence cannot be computed", c.id(), c.name());
 						Manager.of(Logger.class).fine(Scheduler.class, e);
+						// the registry only removes a cron once its internal flag is cleared
+						c.internal(false);
+						Registry.of(Cron.class).remove(c);
 						continue;
 					}
 					
