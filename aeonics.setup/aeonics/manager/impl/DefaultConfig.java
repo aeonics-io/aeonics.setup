@@ -199,8 +199,9 @@ public class DefaultConfig extends Manager<Config>
 			.summary("In memory configuration")
 			.description("Stores all the configuration parameters directly in memory. The environment variables and system properties "
 				+ "whose name starts with AEONICS_ are imported, and nothing else of the process environment: a plugin imports its own prefix. "
-				+ "They will be sanitized: AEONICS_Entity_Type_NAME will be converted to the configuration parameter "
-				+ "aeonics.entity.type > name. This means that the 'name' part must not contain non-alphanumeric characters. "
+				+ "A double underscore separates the entity type from the parameter name, and a single underscore is a dot on either side: "
+				+ "AEONICS_ENTITY_TYPE__PARAMETER_NAME is the parameter parameter.name of the entity type aeonics.entity.type. "
+				+ "A name without a double underscore is not imported. "
 				+ "A value whose parameter is not declared is not written to snapshots, until a declaration says otherwise.")
 			.onCreate((data, instance) -> instance.importEnvironment("AEONICS_"));
 	}
