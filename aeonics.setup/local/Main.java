@@ -1,5 +1,7 @@
 package local;
 
+import java.io.Closeable;
+
 import aeonics.Plugin;
 import aeonics.data.Data;
 import aeonics.entity.*;
@@ -434,14 +436,27 @@ public class Main extends Plugin
 	
 	private void onShutdown()
 	{
-		/* nothing to do */
+		// by precaution nothing new starts during the shutdown: the scheduled tasks and the origins stop, while the
+		// executor keeps running for the last tasks of the shutdown
+		Scheduler scheduler = Manager.of(Scheduler.class);
+		if( scheduler instanceof Closeable )
+		{
+			try { ((Closeable)scheduler).close(); }
+			catch(Exception x) { Manager.of(Logger.class).warning(Scheduler.class, x); }
+		}
+		stopOrigins();
 	}
 	
 	private void afterShutdown()
 	{
 		Manager.replace(Logger.class, Logger.CONSOLE);
 		
-		// stop all origins
+		// the logger origin starts again on the next log entry: it is stopped once the logger is the console
+		stopOrigins();
+	}
+	
+	private void stopOrigins()
+	{
 		Registry.of(Step.class).forEach((e) -> {
 			if( e instanceof Origin.Type )
 			{
