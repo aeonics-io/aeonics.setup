@@ -172,23 +172,30 @@ public class DefaultMonitor extends Manager<Monitor>
 					continue;
 				}
 				
-				if( level1 == null || level1.equals(l1.getKey()) && l1.getValue().isMap() )
+				if( (level1 == null || level1.equals(l1.getKey())) && l1.getValue().isMap() )
 				{
 					Data _l2 = Data.map();
 					for( Map.Entry<String, Data> l2 : l1.getValue().entrySet() )
 					{
-						if( level2 == null || level2.equals(l2.getKey()) && l2.getValue().isMap() )
+						if( (level2 == null || level2.equals(l2.getKey())) && l2.getValue().isMap() )
 						{
 							Data _l3 = Data.map();
 							for( Map.Entry<String, Data> l3 : l2.getValue().entrySet() )
 							{
-								if( level3 == null || level3.equals(l3.getKey()) && l3.getValue().isMap() )
+								if( (level3 == null || level3.equals(l3.getKey())) && l3.getValue().isMap() )
 								{
 									Data _l4 = Data.map();
 									for( Map.Entry<String, Data> l4 : l3.getValue().entrySet() )
 									{
-										if( l4.getKey().equals(COUNT) || l4.getKey().equals(TOTAL) )
-											_l4.put(l4.getKey(), l4.getValue());
+										// each metric keeps its counter and accumulated value
+										if( (level4 == null || level4.equals(l4.getKey())) && l4.getValue().isMap() )
+										{
+											Data metric = Data.map();
+											for( Map.Entry<String, Data> value : l4.getValue().entrySet() )
+												if( value.getKey().equals(COUNT) || value.getKey().equals(TOTAL) )
+													metric.put(value.getKey(), value.getValue());
+											_l4.put(l4.getKey(), metric);
+										}
 									}
 									_l3.put(l3.getKey(), _l4);
 								}
