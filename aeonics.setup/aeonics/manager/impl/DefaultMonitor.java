@@ -197,13 +197,14 @@ public class DefaultMonitor extends Manager<Monitor>
 											_l4.put(l4.getKey(), metric);
 										}
 									}
-									_l3.put(l3.getKey(), _l4);
+									// a branch with nothing left below it is left out
+									if( !_l4.isEmpty() ) _l3.put(l3.getKey(), _l4);
 								}
 							}
-							_l2.put(l2.getKey(), _l3);
+							if( !_l3.isEmpty() ) _l2.put(l2.getKey(), _l3);
 						}
 					}
-					filtered.put(l1.getKey(), _l2);
+					if( !_l2.isEmpty() ) filtered.put(l1.getKey(), _l2);
 				}
 			}
 			return filtered;
