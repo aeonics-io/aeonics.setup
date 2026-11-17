@@ -236,7 +236,8 @@ public class DefaultVault extends Manager<Vault>
 	{
 		return super.template()
 			.summary("Simple vault")
-			.description("This vault implementation stores data in memory and offers class instance access protection.")
+			.description("This vault implementation stores data in memory and offers class instance access protection. "
+				+ "A null key is allowed: such a value is protected by the vault salt only, and is not protected at all without a salt.")
 			.config(Vault.class, new Parameter("storage")
 				.summary("Storage")
 				.description("The name or id of the storage for encrypted data. If the storage does not exist, a local temporary (ouf-of-storage) location is used instead.")
