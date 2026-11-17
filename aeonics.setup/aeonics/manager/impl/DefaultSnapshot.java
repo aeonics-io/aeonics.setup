@@ -237,6 +237,12 @@ public class DefaultSnapshot extends Manager<Snapshot>
 			store.remove(snapshot);
 		}
 
+		public void clear()
+		{
+			Storage.Type store = this.store;
+			if( store != null ) store.clear();
+		}
+
 		public boolean exists(String snapshot) 
 		{
 			Storage.Type store = this.store;
@@ -487,7 +493,8 @@ public class DefaultSnapshot extends Manager<Snapshot>
 				+ "is decrypted with its transfer key and stored as this system stores its snapshots, so the snapshot key is never needed.")
 			.config(Snapshot.class, new Parameter("path")
 				.summary("Snapshot folder path")
-				.description("The path to the snapshot folder. It is required: an empty or blank path is refused.")
+				.description("The path to the snapshot folder. It is required: an empty or blank path is refused. "
+					+ "The folder belongs to the snapshots alone: clearing the snapshots empties the whole folder.")
 				.format(Parameter.Format.TEXT)
 				.min(1)
 				.rule(Parameter.Rule.NOT_BLANK)
