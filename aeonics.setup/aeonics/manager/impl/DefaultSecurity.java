@@ -246,6 +246,12 @@ public class DefaultSecurity extends Manager<Security>
 			}
 		}
 		
+		/**
+		 * The salt of a hash without one: the password hash refuses an empty salt. A null and an empty salt are the same,
+		 * no salt, and this value is public and the same in every deployment, as no salt is.
+		 */
+		private static final byte[] NO_SALT = "no salt".getBytes(StandardCharsets.UTF_8);
+		
 		public String hash(byte[] value, byte[] salt, byte[] pepperOverride)
 		{
 			try
@@ -258,7 +264,7 @@ public class DefaultSecurity extends Manager<Security>
 				char[] password = new char[value.length];
 				for( int i = 0; i < value.length; i++ ) password[i] = (char)(value[i] & 0xFF);
 
-				PBEKeySpec spec = new PBEKeySpec(password, salt != null ? salt : new byte[0], rounds, 256);
+				PBEKeySpec spec = new PBEKeySpec(password, salt != null && salt.length > 0 ? salt : NO_SALT, rounds, 256);
 				Arrays.fill(password, '\0');
 
 				SecretKeyFactory skf = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256");

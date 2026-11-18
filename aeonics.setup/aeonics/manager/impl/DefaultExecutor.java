@@ -36,41 +36,44 @@ public class DefaultExecutor extends Manager<Executor>
 		};
 				
 		/**
-		 * Counts a failure of the task in the pool errors metric. The task runs inside a
-		 * CompletableFuture that captures its exception, so afterExecute never sees it.
+		 * Counts a failed task in the errors metric of the pool whose thread ran it: a task submitted to the pool or
+		 * one depending on another task alike. A task that runs outside the pools is not counted. The pool is the one
+		 * the thread works for, not found by thread group: the groups are shared by every executor instance.
 		 */
-		private static <T> aeonics.util.Functions.Supplier<T> counted(aeonics.util.Functions.Supplier<T> task, MonitoredThreadPool pool)
+		@Override
+		protected void onFailure(Throwable error)
 		{
-			return () ->
+			Thread thread = Thread.currentThread();
+			if( thread instanceof MonitoredThread )
 			{
-				try { return task.get(); }
-				catch(Throwable t) { pool.errors.increment(); throw t; }
-			};
+				MonitoredThreadPool pool = ((MonitoredThread) thread).pool;
+				if( pool != null ) pool.errors.increment();
+			}
 		}
 		
 		private MonitoredThreadPool priority = MonitoredThreadPool.single();
-		public <T> Task<T> priority(aeonics.util.Functions.Supplier<T> task) { return sync(counted(task, priority), priority); }
+		public <T> Task<T> priority(aeonics.util.Functions.Supplier<T> task) { return sync(task, priority); }
 		public <T> Task<T> priorityResolved(T value) { return completed(value, priority); }
 		public <T> Task<T> priorityPending() { return pending(priority); }
 		public Task<Void> priorityFailed(Throwable error) { return failed(error, priority); }
 		public Task<Void> priority(List<Task<?>> tasks) { return all(tasks, priority); }
-		public boolean isPriority(Thread thread) { return thread != null && thread.getThreadGroup().equals(priority_group); }
+		public boolean isPriority(Thread thread) { return thread != null && priority_group.equals(thread.getThreadGroup()); }
 
 		private MonitoredThreadPool normal = MonitoredThreadPool.fixed((int) Math.ceil(Hardware.CPU.limit()));
-		public <T> Task<T> normal(aeonics.util.Functions.Supplier<T> task) { return async(counted(task, normal), normal); }
+		public <T> Task<T> normal(aeonics.util.Functions.Supplier<T> task) { return async(task, normal); }
 		public <T> Task<T> normalResolved(T value) { return completed(value, normal); }
 		public <T> Task<T> normalPending() { return pending(normal); }
 		public Task<Void> normalFailed(Throwable error) { return failed(error, normal); }
 		public Task<Void> normal(List<Task<?>> tasks) { return all(tasks, normal); }
-		public boolean isNormal(Thread thread) { return thread != null && thread.getThreadGroup().equals(normal_group); }
+		public boolean isNormal(Thread thread) { return thread != null && normal_group.equals(thread.getThreadGroup()); }
 
 		private MonitoredThreadPool background = MonitoredThreadPool.cached();
-		public <T> Task<T> background(aeonics.util.Functions.Supplier<T> task) { return sync(counted(task, background), background); }
+		public <T> Task<T> background(aeonics.util.Functions.Supplier<T> task) { return sync(task, background); }
 		public <T> Task<T> backgroundResolved(T value) { return completed(value, background); }
 		public <T> Task<T> backgroundPending() { return pending(background); }
 		public Task<Void> backgroundFailed(Throwable error) { return failed(error, background); }
 		public Task<Void> background(List<Task<?>> tasks) { return all(tasks, background); }
-		public boolean isBackground(Thread thread) { return thread != null && thread.getThreadGroup().equals(background_group); }
+		public boolean isBackground(Thread thread) { return thread != null && background_group.equals(thread.getThreadGroup()); }
 		
 		public <T> Task<T> io(aeonics.util.Functions.Supplier<T> task) { return normal(task); }
 		public <T> Task<T> ioResolved(T value) { return normalResolved(value); }
@@ -82,6 +85,7 @@ public class DefaultExecutor extends Manager<Executor>
 		private static class MonitoredThread extends Thread
 		{
 			private volatile long start = 0;
+			private volatile MonitoredThreadPool pool = null;
 			public MonitoredThread(ThreadGroup group, Runnable task) { super(group, task); }
 		}
 		
@@ -138,13 +142,13 @@ public class DefaultExecutor extends Manager<Executor>
 			@Override
 			public void beforeExecute(Thread thread, Runnable task)
 			{
+				((MonitoredThread)thread).pool = this;
 				((MonitoredThread)thread).start = System.nanoTime();
 			}
 			
 			@Override
 			public void afterExecute(Runnable task, Throwable error)
 			{
-				if( error != null ) errors.increment();
 				time.add(System.nanoTime() - ((MonitoredThread)Thread.currentThread()).start);
 			}
 			
