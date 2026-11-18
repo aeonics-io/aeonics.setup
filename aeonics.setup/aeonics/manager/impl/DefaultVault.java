@@ -40,14 +40,22 @@ public class DefaultVault extends Manager<Vault>
 		private String salt = null;
 		
 		/**
-		 * Combines a value with the private salt: an HMAC-SHA256 keyed with the salt, over a label that keeps names
-		 * and keys apart, then the value. The salt is a secret, so a keyed hash is enough: a password hash would only
-		 * make every vault access slow.
-		 * @param label what the value is (name or key)
+		 * The salt of the keys when no private salt is set. It is the same in every deployment, so it protects
+		 * nothing: it only turns any key into a key of the encryption size, so that two different keys never give the
+		 * same encryption key (a key and its repetition included) and the empty key is a key like any other.
+		 */
+		private static final String INTERNAL_SALT = "718bf326de33268c3807b259e07a48007d112eb4c2a5e296875e5b0d346985c8";
+		
+		/**
+		 * Combines a value with a salt (the private salt, or the internal one): an HMAC-SHA256 keyed with the salt, over
+		 * a label that keeps names, keys and the null key apart, then the value. The private salt is a secret, so a keyed
+		 * hash is enough: a password hash would only make every vault access slow.
+		 * @param salt the salt
+		 * @param label what the value is (name, key or null key)
 		 * @param value the value
 		 * @return the raw HMAC bytes
 		 */
-		private byte[] mac(String label, String value)
+		private static byte[] mac(String salt, String label, String value)
 		{
 			try
 			{
@@ -71,18 +79,20 @@ public class DefaultVault extends Manager<Vault>
 		private String storedName(String name)
 		{
 			if( salt == null ) return name;
-			return StringUtils.toHexLower(mac("name", name));
+			return StringUtils.toHexLower(mac(salt, "name", name));
 		}
 		
 		/**
-		 * Returns the encryption key of an entry: the key combined with the private salt, or the key as-is (UTF-8) without salt
-		 * @param key the key
+		 * Returns the encryption key of an entry: the key combined with the private salt, or with the internal salt
+		 * without one. The null key has its own label, so no key a caller gives (whatever its text) is the null key.
+		 * @param key the key, may be null
 		 * @return the encryption key
 		 */
 		private byte[] storedKey(String key)
 		{
-			if( salt == null ) return key.getBytes(StandardCharsets.UTF_8);
-			return mac("key", key);
+			String s = salt == null ? INTERNAL_SALT : salt;
+			if( key == null ) return mac(s, "no key", "");
+			return mac(s, "key", key);
 		}
 		
 		public void config(String key, Data value)
@@ -115,8 +125,6 @@ public class DefaultVault extends Manager<Vault>
 				catch(IllegalCallerException e) { throw new SecurityException("Name reserved for owning entity."); }
 			}
 			
-			if( key == null ) key = Manager.of(Security.class).hash(key);
-			
 			name = storedName(name);
 			byte[] k = storedKey(key);
 			
@@ -141,7 +149,6 @@ public class DefaultVault extends Manager<Vault>
 				catch(IllegalCallerException e) { throw new SecurityException("Name reserved for owning entity."); }
 			}
 			
-			if( key == null ) key = Manager.of(Security.class).hash(key);
 			if( value == null ) value = Data.empty();
 			
 			name = storedName(name);
@@ -162,9 +169,9 @@ public class DefaultVault extends Manager<Vault>
 			synchronized(store)
 			{
 				if( storage == null )
-					store.put(name, Manager.of(Security.class).encrypt(value.asString().getBytes(StandardCharsets.UTF_8), k));
+					store.put(name, Manager.of(Security.class).encrypt(Json.encode(value).getBytes(StandardCharsets.UTF_8), k));
 				else
-					storage.put("vault/" + name, Manager.of(Security.class).encrypt(value.asString().getBytes(StandardCharsets.UTF_8), k));
+					storage.put("vault/" + name, Manager.of(Security.class).encrypt(Json.encode(value).getBytes(StandardCharsets.UTF_8), k));
 			}
 		}
 		
@@ -178,8 +185,6 @@ public class DefaultVault extends Manager<Vault>
 				catch(IllegalCallerException e) { throw new SecurityException("Name reserved for owning entity."); }
 			}
 			
-			if( key == null ) key = Manager.of(Security.class).hash(key);
-
 			name = storedName(name);
 			byte[] k = storedKey(key);
 			

@@ -363,7 +363,8 @@ public class Main extends Plugin
 	
 	/**
 	 * Stops the origins a restore replaces (the internal ones are kept and keep running), so that nothing is received
-	 * nor produced while the snapshot is partially restored.
+	 * nor produced while the snapshot is partially restored. An origin still starting (a server retrying its bind) is
+	 * stopped too, so that its retry does not start it during the restore.
 	 * @param snapshot the snapshot being restored
 	 */
 	private void beforeRestore(String snapshot)
@@ -371,7 +372,7 @@ public class Main extends Plugin
 		Registry.of(Step.class).forEach((e) -> {
 			if( e instanceof Origin.Type && !e.internal() )
 			{
-				try { if( ((Origin.Type)e).started() ) ((Origin.Type)e).stop(); }
+				try { if( !((Origin.Type)e).stopped() ) ((Origin.Type)e).stop(); }
 				catch(Exception x) { Manager.of(Logger.class).warning(e.getClass(), x); }
 			}
 		});
@@ -452,7 +453,7 @@ public class Main extends Plugin
 		Registry.of(Step.class).forEach((e) -> {
 			if( e instanceof Origin.Type )
 			{
-				try { if( ((Origin.Type)e).started() ) ((Origin.Type)e).stop(); }
+				try { if( !((Origin.Type)e).stopped() ) ((Origin.Type)e).stop(); }
 				catch(Exception x) { Manager.of(Logger.class).warning(e.getClass(), x); }
 			}
 		});
