@@ -42,13 +42,21 @@ public class DefaultConfig extends Manager<Config>
 					if( value.a != null )
 					{
 						Data data = value.a;
+						boolean valid = true;
 						if( parameter.format().equals(Parameter.Format.JSON) && data.isString() )
 						{
+							// a text that is not valid JSON is refused, as a set refuses it
 							try { data = Json.decode(data.asString()); }
-							catch(Exception e) { /* refused below */ }
+							catch(Exception e) { valid = false; }
 						}
 						
-						if( parameter.validate(data) ) value.a = data;
+						if( valid && parameter.validate(data) )
+						{
+							// the watchers that received the imported text are told the value it describes
+							boolean decoded = data != value.a;
+							value.a = data;
+							if( decoded && value.b.a != null ) value.b.a.trigger(Tuple.of(key, value.a));
+						}
 						else
 						{
 							Manager.of(Logger.class).severe(Config.class, "Invalid value for parameter {}: the default value is used instead", key);
@@ -151,7 +159,9 @@ public class DefaultConfig extends Manager<Config>
 				else if( value.b.a == null ) value.b.a = new Callback<Tuple<String, Data>, Config>(() -> Manager.of(Config.class));
 			}
 			value.b.a.then((v, config) -> callback.accept(v.a, v.b));
-			value.b.a.trigger(Tuple.of(key, value.a));
+			// only the new watcher is told the current value: the others already know it
+			try { callback.accept(key, value.a); }
+			catch(Exception e) { Manager.of(Logger.class).warning(Config.class, e); }
 		}
 		
 		public Map<String, Data> all(String type)
