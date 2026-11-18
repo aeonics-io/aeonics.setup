@@ -1,11 +1,13 @@
 package aeonics.manager.impl;
 
 import java.io.Closeable;
+import java.time.Instant;
 import java.time.ZonedDateTime;
 import java.time.temporal.ChronoUnit;
-import java.util.Iterator;
-import java.util.Queue;
-import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.DelayQueue;
+import java.util.concurrent.Delayed;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 
@@ -21,7 +23,6 @@ import aeonics.manager.Scheduler.Cron;
 import aeonics.template.Template;
 import aeonics.util.Callback;
 import aeonics.util.Snapshotable.SnapshotMode;
-import aeonics.util.Tuples.Tuple;
 
 public class DefaultScheduler extends Manager<Scheduler>
 {
@@ -30,8 +31,11 @@ public class DefaultScheduler extends Manager<Scheduler>
 		// calling this method will force initialization of all private static members
 	}
 	
-	private static Queue<Tuple<ZonedDateTime, Consumer<ZonedDateTime>>> once = new ConcurrentLinkedQueue<Tuple<ZonedDateTime, Consumer<ZonedDateTime>>>();
-	private static final Object locker = new Object();
+	/**
+	 * The queue the loop of the data origin waits on: a scheduler that replaced it also wakes that one, so the loop
+	 * moves to the queue of the scheduler in place
+	 */
+	private static volatile DelayQueue<Due> watched = null;
 	
 	private static final Origin.Background origin = new Origin() { }
 		.target(Origin.Background.class)
@@ -54,6 +58,19 @@ public class DefaultScheduler extends Manager<Scheduler>
 			{
 				while( Manager.of(Lifecycle.class).phase() == Lifecycle.Phase.RUN && !DefaultScheduler.origin.stopping() )
 				{
+					// the loop works on the queue of the scheduler in place
+					Scheduler current = Manager.of(Scheduler.class);
+					if( !(current instanceof Implementation) ) { watched = null; return; }
+					DelayQueue<Due> queue = ((Implementation) current).once;
+					watched = queue;
+					
+					// the one-shot tasks that are due and the pending wake-ups, before the crons are inspected; then a
+					// refresh queues a wake-up again, which ends the wait below: a cron added during the inspection is
+					// not missed
+					for( Due due = queue.poll(); due != null; due = queue.poll() )
+						due.run();
+					((Implementation) current).woken.set(false);
+					
 					ZonedDateTime now = ZonedDateTime.now().withNano(0);
 					ZonedDateTime next = null;
 					for( Cron.Type c : Registry.of(Cron.class) )
@@ -89,48 +106,15 @@ public class DefaultScheduler extends Manager<Scheduler>
 							next = future;
 					}
 					
-					Iterator<Tuple<ZonedDateTime, Consumer<ZonedDateTime>>> i = once.iterator();
-					while( i.hasNext() )
-					{
-						Tuple<ZonedDateTime, Consumer<ZonedDateTime>> t = i.next();
-						if( t.a.isEqual(now) || t.a.isBefore(now) )
-						{
-							Manager.of(Logger.class).finest(Scheduler.class, "One shot task is executed now");
-							Manager.of(Executor.class).normal(() -> t.b.accept(now));
-							i.remove();
-							continue;
-						}
-						
-						if( next == null || t.a.isBefore(next) )
-							next = t.a;
-					}
+					long ms = next == null ? Long.MAX_VALUE : ChronoUnit.MILLIS.between(now, next);
+					if( ms <= 0 ) continue;
 					
-					// this should not happen but we never know
-					if( next != null && next.isBefore(now) )
-					{
-						Manager.of(Logger.class).finest(Scheduler.class, "Next task is past due. Looping now.");
-						continue;
-					}
-					
+					// waits for the next cron, or less when a one-shot task is due or a wake-up is queued meanwhile:
+					// the queue holds them, so none is missed while the loop inspects the crons
 					try
 					{
-						synchronized(locker)
-						{
-							// checked again under the lock: a close in between notifies before this wait
-							if( Manager.of(Lifecycle.class).phase() != Lifecycle.Phase.RUN || DefaultScheduler.origin.stopping() ) continue;
-							if( next == null )
-							{
-								Manager.of(Logger.class).finest(Scheduler.class, "No future tasks to perform. Sleeping until further notice.");
-								locker.wait();
-							}
-							else
-							{
-								long ms = ChronoUnit.MILLIS.between(now, next);
-								if( ms <= 0 ) continue;
-								
-								locker.wait(ms);
-							}
-						}
+						Due due = queue.poll(ms, TimeUnit.MILLISECONDS);
+						if( due != null ) due.run();
 					}
 					catch(InterruptedException e) { Thread.currentThread().interrupt(); return; }
 				}
@@ -138,32 +122,74 @@ public class DefaultScheduler extends Manager<Scheduler>
 			finally { Thread.currentThread().setName(threadName); }
 		});
 	
+	/**
+	 * A due time of the scheduler loop: a one-shot task, or a wake-up of the loop without a task
+	 */
+	private static class Due implements Delayed
+	{
+		private final long at;
+		private final Consumer<ZonedDateTime> task;
+		
+		private Due(long at, Consumer<ZonedDateTime> task) { this.at = at; this.task = task; }
+		
+		public long getDelay(TimeUnit unit) { return unit.convert(at - System.currentTimeMillis(), TimeUnit.MILLISECONDS); }
+		
+		public int compareTo(Delayed other) { return Long.compare(at, ((Due) other).at); }
+		
+		/**
+		 * Runs the one-shot task with the current time, a wake-up does nothing
+		 */
+		private void run()
+		{
+			if( task == null ) return;
+			ZonedDateTime now = ZonedDateTime.now();
+			Manager.of(Logger.class).finest(Scheduler.class, "One shot task is executed now");
+			Manager.of(Executor.class).normal(() -> task.accept(now));
+		}
+	}
+	
 	private static class Implementation extends Scheduler implements Closeable
 	{
-		private volatile ZonedDateTime next = null;
+		/**
+		 * The one-shot tasks and the wake-ups of the loop, by due time: adding one that is due earlier ends the
+		 * current wait of the loop
+		 */
+		private final DelayQueue<Due> once = new DelayQueue<Due>();
+		
+		/**
+		 * Whether a wake-up is already queued and not yet seen by the loop: one is enough
+		 */
+		private final AtomicBoolean woken = new AtomicBoolean(false);
 		
 		public void at(Consumer<ZonedDateTime> task, ZonedDateTime time)
 		{
-			ZonedDateTime now = ZonedDateTime.now().withNano(0);
+			ZonedDateTime now = ZonedDateTime.now();
 			
 			if( time.isBefore(now) )
 			{
 				Manager.of(Executor.class).priority(() -> task.accept(now));
 				return;
 			}
-			else
-				once.add(new Tuple<ZonedDateTime, Consumer<ZonedDateTime>>(time, task));
-			
-			if( next == null || time.isBefore(next) )
-				refresh();
+			// rounded up to the millisecond: never before its time
+			Instant instant = time.toInstant();
+			long at = instant.toEpochMilli() + (instant.getNano() % 1_000_000 == 0 ? 0 : 1);
+			once.add(new Due(at, task));
+			wakeWatched();
 		}
 
 		public void refresh()
 		{
-			synchronized(locker)
-			{
-				locker.notifyAll();
-			}
+			if( woken.compareAndSet(false, true) ) once.add(new Due(System.currentTimeMillis(), null));
+			wakeWatched();
+		}
+		
+		/**
+		 * Wakes the loop when it waits on the queue of another scheduler, the one this scheduler replaced
+		 */
+		private void wakeWatched()
+		{
+			DelayQueue<Due> queue = watched;
+			if( queue != null && queue != once ) queue.add(new Due(System.currentTimeMillis(), null));
 		}
 		
 		public void close()
