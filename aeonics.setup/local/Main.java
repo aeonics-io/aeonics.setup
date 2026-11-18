@@ -1,6 +1,8 @@
 package local;
 
 import java.io.Closeable;
+import java.util.HashSet;
+import java.util.Set;
 
 import aeonics.Plugin;
 import aeonics.data.Data;
@@ -470,8 +472,8 @@ public class Main extends Plugin
 			{
 				String name = subentry.getKey();
 				Parameter definition = Manager.of(Config.class).definition(type, name);
-				// not snapshotable values are left out entirely, name included
-				if( definition == null || !definition.snapshotable() ) return;
+				// not snapshotable values are left out entirely, name included, and so is a parameter without a value
+				if( definition == null || !definition.snapshotable() || subentry.getValue() == null ) return;
 				// the summary and the description come from the declaration, never from a snapshot
 				config.add(Data.map()
 					.put("name", Config.implodeName(type, subentry.getKey()))
@@ -501,18 +503,32 @@ public class Main extends Plugin
 	{
 		if( data == null || !data.isMap() ) return;
 		
-		if( !data.isEmpty("config") )
+		if( data.isList("config") )
 		{
 			Config c = Manager.of(Config.class);
+			Set<String> restored = new HashSet<>();
 			data.get("config").forEach(entry ->
 			{
 				try
 				{
+					// the snapshot holds this parameter: a refused value is kept, not cleared below
+					restored.add(Config.implodeName(Config.explodeName(entry.asString("name"))));
 					c.set(entry.asString("name"), entry.get("value"));
 				}
 				catch(IllegalArgumentException e) { Manager.of(Logger.class).warning(Snapshot.class, "Configuration value not restored, {}: the current value is kept", e.getMessage()); }
 				catch(Exception e) { Manager.of(Logger.class).config(Snapshot.class, e); }
 			});
+			
+			// the snapshotable values become the ones of the snapshot: a value it does not hold is cleared, its default applies
+			c.all().forEach((type, values) -> values.forEach((name, value) ->
+			{
+				String key = Config.implodeName(type, name);
+				Parameter definition = c.definition(type, name);
+				if( value == null || restored.contains(key) || definition == null || !definition.snapshotable() ) return;
+				try { c.set(type, name, null); }
+				catch(IllegalArgumentException e) { Manager.of(Logger.class).warning(Snapshot.class, "Configuration value not cleared, {}: the current value is kept", e.getMessage()); }
+				catch(Exception e) { Manager.of(Logger.class).config(Snapshot.class, e); }
+			}));
 		}
 		
 		if( !data.isEmpty("registry") )

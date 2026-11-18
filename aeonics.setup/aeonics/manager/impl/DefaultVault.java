@@ -247,7 +247,8 @@ public class DefaultVault extends Manager<Vault>
 				+ "A null key is allowed: such a value is protected by the vault salt only, and is not protected at all without a salt.")
 			.config(Vault.class, new Parameter("storage")
 				.summary("Storage")
-				.description("The name or id of the storage for encrypted data. If the storage does not exist, a local temporary (ouf-of-storage) location is used instead.")
+				.description("The name or id of the storage for encrypted data. If the storage does not exist, a local temporary (ouf-of-storage) location is used instead. "
+					+ "A vault storage is outside snapshots: a snapshot holds no entry of it, and a restore leaves it as it is.")
 				.format(Parameter.Format.TEXT)
 				.optional(true)
 				.defaultValue(() -> Data.empty()))
@@ -265,6 +266,8 @@ public class DefaultVault extends Manager<Vault>
 				{
 					if( !(Manager.of(Vault.class) instanceof Implementation) ) return;
 					if( data == null || !data.isMap() || !data.isMap("vault") ) return;
+					// a vault storage is outside snapshots: the vault follows its storage
+					if( Registry.of(Storage.class).get(Manager.of(Config.class).get(Vault.class, "storage").asString()) != null ) return;
 					
 					// the vault becomes the one of the snapshot, an empty one included
 					Implementation vault = (Implementation) Manager.of(Vault.class);

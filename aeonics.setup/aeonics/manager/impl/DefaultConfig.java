@@ -4,6 +4,7 @@ import java.util.HashMap;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Supplier;
 
 import aeonics.data.Data;
@@ -21,79 +22,174 @@ public class DefaultConfig extends Manager<Config>
 {
 	private static class Implementation extends Config
 	{
-		private Map<String, Tuple<Data, Tuple<Callback<Tuple<String, Data>, Config>, Parameter>>> store = new HashMap<>(); 
+		/**
+		 * The state of a parameter at one moment, replaced as a whole on each change: a read sees one consistent state
+		 */
+		private static class State
+		{
+			private final Parameter parameter;
+			private final boolean declared;
+			private final Data value;
+			private final boolean removed;
+			
+			private State(Parameter parameter, boolean declared, Data value, boolean removed)
+			{
+				this.parameter = parameter;
+				this.declared = declared;
+				this.value = value;
+				this.removed = removed;
+			}
+			
+			/**
+			 * The value watchers are told: the value set, or the default value, or null once removed
+			 */
+			private Data current() { return removed ? null : value != null ? value : parameter.defaultValue(); }
+			
+			/**
+			 * Whether the parameter is known: declared or with a value, not only watched
+			 */
+			private boolean known() { return !removed && (declared || value != null); }
+		}
+		
+		/**
+		 * A parameter: its state, the number of changes made to it (under the lock) and its watchers
+		 */
+		private static class Entry
+		{
+			private volatile State state;
+			private volatile long version = 0;
+			private final Callback<Tuple<String, Data>, Config> watchers = new Callback<Tuple<String, Data>, Config>(() -> Manager.of(Config.class));
+			
+			private Entry(State state) { this.state = state; }
+		}
+		
+		/**
+		 * The parameters by full key. Reads go to it directly, changes hold the lock; the watchers are called once
+		 * the lock is released, so a watcher may change the configuration in turn.
+		 */
+		private final Map<String, Entry> store = new ConcurrentHashMap<>();
+		private final Object lock = new Object();
+		
+		/**
+		 * The definition of a parameter that was not declared: optional, and never written to snapshots
+		 */
+		private static Parameter undeclared(String name)
+		{
+			return new Parameter(name.toLowerCase(Locale.ROOT).replace('_', '.')).optional(true).snapshotable(false);
+		}
+		
+		/**
+		 * Whether two values are the same for the watchers
+		 */
+		private static boolean same(Data a, Data b)
+		{
+			if( a == null || b == null ) return a == b;
+			return Json.encode(a).equals(Json.encode(b));
+		}
+		
+		/**
+		 * Replaces the state of a parameter, under the lock
+		 * @return the version of this change
+		 */
+		private static long change(Entry entry, State state)
+		{
+			entry.state = state;
+			return ++entry.version;
+		}
+		
+		/**
+		 * Tells the watchers the value of a change, outside of the lock. Changes made meanwhile may have been told
+		 * before this one: the current value is then told again, so the last value a watcher is told is the current one.
+		 */
+		private void notify(String key, Entry entry, long version, Data value)
+		{
+			entry.watchers.trigger(Tuple.of(key, value));
+			while( true )
+			{
+				Data current;
+				synchronized(lock)
+				{
+					if( entry.version == version ) return;
+					version = entry.version;
+					current = entry.state.current();
+				}
+				entry.watchers.trigger(Tuple.of(key, current));
+			}
+		}
 		
 		public void declare(String type, Parameter parameter)
 		{
 			Objects.requireNonNull(type);
 			Objects.requireNonNull(parameter);
 			
-			synchronized(store)
+			String key = implodeName(type, parameter.name());
+			Entry entry;
+			Data after;
+			long version;
+			synchronized(lock)
 			{
-				String key = implodeName(type, parameter.name());
-				Tuple<Data, Tuple<Callback<Tuple<String, Data>, Config>, Parameter>> value = store.get(key);
-				if( value == null )
-					store.put(key, new Tuple<>(parameter.defaultValue(), new Tuple<>(null, parameter)));
-				else
+				entry = store.get(key);
+				if( entry == null )
 				{
-					value.b.b = parameter;
-					
-					// a value set before the declaration (environment, system properties) must follow the declared rules
-					if( value.a != null )
+					store.put(key, new Entry(new State(parameter, true, null, false)));
+					return;
+				}
+				
+				State before = entry.state;
+				
+				// a value set before the declaration (environment, system properties) must follow the declared rules
+				Data value = before.value;
+				if( value != null )
+				{
+					boolean valid = true;
+					if( parameter.format().equals(Parameter.Format.JSON) && value.isString() )
 					{
-						Data data = value.a;
-						boolean valid = true;
-						if( parameter.format().equals(Parameter.Format.JSON) && data.isString() )
-						{
-							// a text that is not valid JSON is refused, as a set refuses it
-							try { data = Json.decode(data.asString()); }
-							catch(Exception e) { valid = false; }
-						}
-						
-						if( valid && parameter.validate(data) )
-						{
-							// the watchers that received the imported text are told the value it describes
-							boolean decoded = data != value.a;
-							value.a = data;
-							if( decoded && value.b.a != null ) value.b.a.trigger(Tuple.of(key, value.a));
-						}
-						else
-						{
-							Manager.of(Logger.class).severe(Config.class, "Invalid value for parameter {}: the default value is used instead", key);
-							value.a = parameter.defaultValue();
-							if( value.b.a != null ) value.b.a.trigger(Tuple.of(key, value.a));
-						}
+						// a text that is not valid JSON is refused, as a set refuses it
+						try { value = Json.decode(value.asString()); }
+						catch(Exception e) { valid = false; }
+					}
+					
+					if( !valid || !parameter.validate(value) )
+					{
+						Manager.of(Logger.class).severe(Config.class, "Invalid value for parameter {}: the default value is used instead", key);
+						value = null;
 					}
 				}
+				
+				State state = new State(parameter, true, value, false);
+				version = change(entry, state);
+				after = state.current();
+				
+				// the watchers are told when the value they see changes: a decoded or refused value, or another default
+				if( same(before.current(), after) ) return;
 			}
+			notify(key, entry, version, after);
 		}
 		
 		public Parameter definition(String type, String parameter)
 		{
 			if( type == null || type.isBlank() || parameter == null || parameter.isBlank() ) return null;
-					
-			String key = implodeName(type, parameter);
-			Tuple<Data, Tuple<Callback<Tuple<String, Data>, Config>, Parameter>> value = store.get(key);
-			if( value == null ) return null;
-			return value.b.b;
+			
+			Entry entry = store.get(implodeName(type, parameter));
+			return entry == null ? null : entry.state.parameter;
 		}
 
 		public Data get(String type, String name)
 		{
 			if( type == null || type.isBlank() || name == null || name.isBlank() ) return Data.empty();
 			
-			String key = implodeName(type, name);
-			Tuple<Data, Tuple<Callback<Tuple<String, Data>, Config>, Parameter>> value = store.get(key);
-			if( value == null ) return Data.empty();
-			return value.b.b.resolve(value.a, null);
+			Entry entry = store.get(implodeName(type, name));
+			if( entry == null ) return Data.empty();
+			State state = entry.state;
+			return state.parameter.resolve(state.value, null);
 		}
 		
 		public boolean contains(String type, String name)
 		{
 			if( type == null || type.isBlank() || name == null || name.isBlank() ) return false;
 			
-			String key = implodeName(type, name);
-			return store.containsKey(key);
+			Entry entry = store.get(implodeName(type, name));
+			return entry != null && entry.state.known();
 		}
 
 		public Data set(String type, String name, Object value)
@@ -104,25 +200,42 @@ public class DefaultConfig extends Manager<Config>
 				return Data.empty();
 			}
 			
+			String key = implodeName(type, name);
 			Data data = Data.of(value);
-			synchronized(store)
+			Entry entry;
+			Data old, after;
+			long version;
+			synchronized(lock)
 			{
-				String key = implodeName(type, name);
-				Tuple<Data, Tuple<Callback<Tuple<String, Data>, Config>, Parameter>> v = store.computeIfAbsent(key, (k) -> new Tuple<>(null, new Tuple<>(null, new Parameter(name.toLowerCase(Locale.ROOT).replace('_', '.')).optional(true).snapshotable(false))));
+				entry = store.get(key);
+				State before = entry == null ? new State(undeclared(name), false, null, false) : entry.state;
+				Parameter parameter = before.parameter;
 				
-				if( v.b.b.format().equals(Parameter.Format.JSON) && data.isString() )
+				// no value clears the value set: the default applies, and must be accepted
+				if( data == null || data.isNull() ) data = null;
+				else if( parameter.format().equals(Parameter.Format.JSON) && data.isString() )
 				{
 					try { data = Json.decode(data.asString()); }
 					catch(Exception e) { throw new IllegalArgumentException("Invalid value for parameter " + key + ": not a JSON value"); }
 				}
-					
-				if( !v.b.b.validate(data) ) throw new IllegalArgumentException("Invalid value for parameter " + key);
-				Data old = v.a;
-				v.a = data;
 				
-				if( v.b.a != null ) v.b.a.trigger(Tuple.of(key, data));
-				return old;
+				if( !parameter.validate(data) ) throw new IllegalArgumentException("Invalid value for parameter " + key);
+				
+				// a parameter is created once a value is accepted: clearing an unknown one creates nothing
+				if( entry == null && data == null ) return null;
+				if( entry == null )
+				{
+					entry = new Entry(before);
+					store.put(key, entry);
+				}
+				old = before.value;
+				State state = new State(parameter, before.declared, data, false);
+				version = change(entry, state);
+				after = state.current();
 			}
+			
+			notify(key, entry, version, after);
+			return old;
 		}
 
 		public Data remove(String type, String name)
@@ -130,15 +243,20 @@ public class DefaultConfig extends Manager<Config>
 			Objects.requireNonNull(type);
 			Objects.requireNonNull(name);
 			
-			synchronized(store)
+			String key = implodeName(type, name);
+			Entry entry;
+			State before;
+			long version;
+			synchronized(lock)
 			{
-				String key = implodeName(type, name);
-				Tuple<Data, Tuple<Callback<Tuple<String, Data>, Config>, Parameter>> value = store.remove(key);
-				if( value == null ) return null;
-				
-				if( value.b.a != null ) value.b.a.trigger(Tuple.of(key, null));
-				return value.a;
+				entry = store.remove(key);
+				if( entry == null ) return null;
+				before = entry.state;
+				version = change(entry, new State(before.parameter, false, null, true));
 			}
+			
+			notify(key, entry, version, null);
+			return before.value;
 		}
 		
 		public void watch(String type, String name, BiConsumer<String, Data> callback)
@@ -147,54 +265,57 @@ public class DefaultConfig extends Manager<Config>
 			Objects.requireNonNull(name);
 			
 			String key = implodeName(type, name);
-			Tuple<Data, Tuple<Callback<Tuple<String, Data>, Config>, Parameter>> value = null;
-			synchronized(store)
+			Entry entry;
+			Data current;
+			long version;
+			synchronized(lock)
 			{
-				value = store.get(key);
-				if( value == null )
-				{
-					value = new Tuple<>(null, new Tuple<>(new Callback<Tuple<String, Data>, Config>(() -> Manager.of(Config.class)), new Parameter(name.toLowerCase(Locale.ROOT).replace('_', '.')).snapshotable(false)));
-					store.put(key, value);
-				}
-				else if( value.b.a == null ) value.b.a = new Callback<Tuple<String, Data>, Config>(() -> Manager.of(Config.class));
+				entry = store.computeIfAbsent(key, (k) -> new Entry(new State(undeclared(name), false, null, false)));
+				entry.watchers.then((v, config) -> callback.accept(v.a, v.b));
+				current = entry.state.current();
+				version = entry.version;
 			}
-			value.b.a.then((v, config) -> callback.accept(v.a, v.b));
-			// only the new watcher is told the current value: the others already know it
-			try { callback.accept(key, value.a); }
-			catch(Exception e) { Manager.of(Logger.class).warning(Config.class, e); }
+			
+			// only the new watcher is told the current value: the others already know it. A change made meanwhile may
+			// have been told before: the current value is then told again, so the last one is the current one
+			while( true )
+			{
+				try { callback.accept(key, current); }
+				catch(Exception e) { Manager.of(Logger.class).warning(Config.class, e); }
+				synchronized(lock)
+				{
+					if( entry.version == version ) return;
+					version = entry.version;
+					current = entry.state.current();
+				}
+			}
 		}
 		
 		public Map<String, Data> all(String type)
 		{
 			Map<String, Data> values = new HashMap<>();
-			
-			synchronized(store)
+			String prefix = sanitize(type) + ":";
+			for( Map.Entry<String, Entry> entry : store.entrySet() )
 			{
-				String prefix = sanitize(type) + ":";
-				for( Map.Entry<String, Tuple<Data, Tuple<Callback<Tuple<String, Data>, Config>, Parameter>>> entry : store.entrySet() )
-				{
-					if( entry.getKey().startsWith(prefix) )
-						values.put(entry.getValue().b.b.name(), entry.getValue().a);
-				}
-				return values;
+				State state = entry.getValue().state;
+				if( entry.getKey().startsWith(prefix) && state.known() )
+					values.put(entry.getKey().substring(prefix.length()), state.value);
 			}
+			return values;
 		}
 		
 		public Map<String, Map<String, Data>> all()
 		{
 			Map<String, Map<String, Data>> types = new HashMap<>();
-			
-			synchronized(store)
+			for( Map.Entry<String, Entry> entry : store.entrySet() )
 			{
-				for( Map.Entry<String, Tuple<Data, Tuple<Callback<Tuple<String, Data>, Config>, Parameter>>> entry : store.entrySet() )
-				{
-					Tuple<String, String> name = explodeName(entry.getKey());
-					types
-						.computeIfAbsent(name.a, (key) -> new HashMap<>())
-						.put(name.b, entry.getValue().a);
-				}
+				State state = entry.getValue().state;
+				if( !state.known() ) continue;
+				Tuple<String, String> name = explodeName(entry.getKey());
+				types
+					.computeIfAbsent(name.a, (key) -> new HashMap<>())
+					.put(name.b, state.value);
 			}
-			
 			return types;
 		}
 	}
@@ -212,7 +333,8 @@ public class DefaultConfig extends Manager<Config>
 				+ "A double underscore separates the entity type from the parameter name, and a single underscore is a dot on either side: "
 				+ "AEONICS_ENTITY_TYPE__PARAMETER_NAME is the parameter parameter.name of the entity type aeonics.entity.type. "
 				+ "A name without a double underscore is not imported. "
-				+ "A value whose parameter is not declared is not written to snapshots, until a declaration says otherwise.")
+				+ "A value whose parameter is not declared is not written to snapshots, until a declaration says otherwise. "
+				+ "A parameter holds no value until one is set: its default applies.")
 			.onCreate((data, instance) -> instance.importEnvironment("AEONICS_"));
 	}
 }
