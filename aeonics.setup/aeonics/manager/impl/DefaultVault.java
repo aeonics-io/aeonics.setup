@@ -154,20 +154,21 @@ public class DefaultVault extends Manager<Vault>
 			name = storedName(name);
 			byte[] k = storedKey(key);
 			
-			Storage.Type storage = Registry.of(Storage.class).get(Manager.of(Config.class).get(Vault.class, "storage").asString());
-			String existing = null;
-			if( storage == null )
-				existing = store.get(name);
-			else
-				existing = storage.getString("vault/" + name);
-			if( existing != null )
-			{
-				// try to decrypt to ensure the key matches
-				Manager.of(Security.class).decrypt(existing, k);
-			}
-			
+			// the key check and the write are one step: no other set, remove or move to the storage comes in between
 			synchronized(store)
 			{
+				Storage.Type storage = Registry.of(Storage.class).get(Manager.of(Config.class).get(Vault.class, "storage").asString());
+				String existing = null;
+				if( storage == null )
+					existing = store.get(name);
+				else
+					existing = storage.getString("vault/" + name);
+				if( existing != null )
+				{
+					// try to decrypt to ensure the key matches
+					Manager.of(Security.class).decrypt(existing, k);
+				}
+				
 				if( storage == null )
 					store.put(name, Manager.of(Security.class).encrypt(Json.encode(value).getBytes(StandardCharsets.UTF_8), k));
 				else
@@ -188,19 +189,20 @@ public class DefaultVault extends Manager<Vault>
 			name = storedName(name);
 			byte[] k = storedKey(key);
 			
-			Storage.Type storage = Registry.of(Storage.class).get(Manager.of(Config.class).get(Vault.class, "storage").asString());
-			String value = null;
-			if( storage == null )
-				value = store.get(name);
-			else
-				value = storage.getString("vault/" + name);
-			if( value == null ) return;
-			
-			// try to decrypt to ensure the key matches
-			Manager.of(Security.class).decrypt(value, k);
-			
+			// the key check and the removal are one step: no other set, remove or move to the storage comes in between
 			synchronized(store)
 			{
+				Storage.Type storage = Registry.of(Storage.class).get(Manager.of(Config.class).get(Vault.class, "storage").asString());
+				String value = null;
+				if( storage == null )
+					value = store.get(name);
+				else
+					value = storage.getString("vault/" + name);
+				if( value == null ) return;
+				
+				// try to decrypt to ensure the key matches
+				Manager.of(Security.class).decrypt(value, k);
+				
 				if( storage == null )
 					store.remove(name);
 				else
@@ -262,14 +264,18 @@ public class DefaultVault extends Manager<Vault>
 				Snapshot.onRestore((data) ->
 				{
 					if( !(Manager.of(Vault.class) instanceof Implementation) ) return;
-					if( data == null || !data.isMap() || !data.isMap("vault") || data.isEmpty("vault") ) return;
+					if( data == null || !data.isMap() || !data.isMap("vault") ) return;
 					
+					// the vault becomes the one of the snapshot, an empty one included
 					Implementation vault = (Implementation) Manager.of(Vault.class);
-					vault.store.clear();
-					data.get("vault").entrySet().forEach((entry) -> 
+					synchronized(vault.store)
 					{
-						vault.store.put(entry.getKey(), entry.getValue().asString());
-					});
+						vault.store.clear();
+						data.get("vault").entrySet().forEach((entry) -> 
+						{
+							vault.store.put(entry.getKey(), entry.getValue().asString());
+						});
+					}
 				});
 				
 				Snapshot.onSnapshot((data) ->

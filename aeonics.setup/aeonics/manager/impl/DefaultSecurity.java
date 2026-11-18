@@ -271,8 +271,8 @@ public class DefaultSecurity extends Manager<Security>
 				byte[] hash = skf.generateSecret(spec).getEncoded();
 				spec.clearPassword();
 
-				// apply pepper via HMAC: explicit pepper takes priority, then instance pepper
-				byte[] effectivePepper = pepperOverride != null ? pepperOverride : pepper;
+				// apply pepper via HMAC: explicit pepper (when not empty) takes priority, then instance pepper
+				byte[] effectivePepper = pepperOverride != null && pepperOverride.length > 0 ? pepperOverride : pepper;
 				if( effectivePepper != null )
 				{
 					Mac mac = Mac.getInstance("HmacSHA256");
@@ -441,8 +441,9 @@ public class DefaultSecurity extends Manager<Security>
 					expire(storage, token);
 					return null;
 				}
+				// the user must still exist and be active
 				User.Type u = t.user();
-				if( u != null && !u.active() ) return null;
+				if( u == null || !u.active() ) return null;
 
 				if( reset ) t.reset();
 				return t;
