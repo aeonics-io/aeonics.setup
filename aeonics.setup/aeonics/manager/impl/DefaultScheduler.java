@@ -46,87 +46,96 @@ public class DefaultScheduler extends Manager<Scheduler>
 		.<Origin.Background>cast()
 		.run(() ->
 		{
-			Thread.currentThread().setName(Thread.currentThread().getName() + " :: Scheduler Manager");
-			while(true)
+			// the loop runs while the system runs: it ends at its next wake once the system has left the run phase, and
+			// at once when the scheduler is closed
+			String threadName = Thread.currentThread().getName();
+			Thread.currentThread().setName(threadName + " :: Scheduler Manager");
+			try
 			{
-				ZonedDateTime now = ZonedDateTime.now().withNano(0);
-				ZonedDateTime next = null;
-				for( Cron.Type c : Registry.of(Cron.class) )
+				while( Manager.of(Lifecycle.class).phase() == Lifecycle.Phase.RUN && !DefaultScheduler.origin.stopping() )
 				{
-					if( c == null ) continue;
+					ZonedDateTime now = ZonedDateTime.now().withNano(0);
+					ZonedDateTime next = null;
+					for( Cron.Type c : Registry.of(Cron.class) )
+					{
+						if( c == null ) continue;
+						
+						// a cron whose next occurrence cannot be computed is unregistered without running its task: the other ones go on
+						ZonedDateTime future;
+						try
+						{
+							future = c.next(false);
+							if( future == null ) continue;
+							
+							if( future.isEqual(now) || future.isBefore(now) )
+							{
+								// the next occurrence is computed before the task runs, so a failure does not run it again on every pass
+								future = c.next(true);
+								Manager.of(Logger.class).finest(Scheduler.class, "Task {} ({}) is executed now", c.id(), c.name());
+								Manager.of(Executor.class).normal(() -> c.accept(now));
+							}
+						}
+						catch(Exception e)
+						{
+							Manager.of(Logger.class).warning(Scheduler.class, "Task {} ({}) unregistered: its next occurrence cannot be computed", c.id(), c.name());
+							Manager.of(Logger.class).fine(Scheduler.class, e);
+							// the registry only removes a cron once its internal flag is cleared
+							c.internal(false);
+							Registry.of(Cron.class).remove(c);
+							continue;
+						}
+						
+						if( next == null || (future != null && future.isBefore(next)) )
+							next = future;
+					}
 					
-					// a cron whose next occurrence cannot be computed is unregistered without running its task: the other ones go on
-					ZonedDateTime future;
+					Iterator<Tuple<ZonedDateTime, Consumer<ZonedDateTime>>> i = once.iterator();
+					while( i.hasNext() )
+					{
+						Tuple<ZonedDateTime, Consumer<ZonedDateTime>> t = i.next();
+						if( t.a.isEqual(now) || t.a.isBefore(now) )
+						{
+							Manager.of(Logger.class).finest(Scheduler.class, "One shot task is executed now");
+							Manager.of(Executor.class).normal(() -> t.b.accept(now));
+							i.remove();
+							continue;
+						}
+						
+						if( next == null || t.a.isBefore(next) )
+							next = t.a;
+					}
+					
+					// this should not happen but we never know
+					if( next != null && next.isBefore(now) )
+					{
+						Manager.of(Logger.class).finest(Scheduler.class, "Next task is past due. Looping now.");
+						continue;
+					}
+					
 					try
 					{
-						future = c.next(false);
-						if( future == null ) continue;
-						
-						if( future.isEqual(now) || future.isBefore(now) )
+						synchronized(locker)
 						{
-							// the next occurrence is computed before the task runs, so a failure does not run it again on every pass
-							future = c.next(true);
-							Manager.of(Logger.class).finest(Scheduler.class, "Task {} ({}) is executed now", c.id(), c.name());
-							Manager.of(Executor.class).normal(() -> c.accept(now));
+							// checked again under the lock: a close in between notifies before this wait
+							if( Manager.of(Lifecycle.class).phase() != Lifecycle.Phase.RUN || DefaultScheduler.origin.stopping() ) continue;
+							if( next == null )
+							{
+								Manager.of(Logger.class).finest(Scheduler.class, "No future tasks to perform. Sleeping until further notice.");
+								locker.wait();
+							}
+							else
+							{
+								long ms = ChronoUnit.MILLIS.between(now, next);
+								if( ms <= 0 ) continue;
+								
+								locker.wait(ms);
+							}
 						}
 					}
-					catch(Exception e)
-					{
-						Manager.of(Logger.class).warning(Scheduler.class, "Task {} ({}) unregistered: its next occurrence cannot be computed", c.id(), c.name());
-						Manager.of(Logger.class).fine(Scheduler.class, e);
-						// the registry only removes a cron once its internal flag is cleared
-						c.internal(false);
-						Registry.of(Cron.class).remove(c);
-						continue;
-					}
-					
-					if( next == null || (future != null && future.isBefore(next)) )
-						next = future;
+					catch(InterruptedException e) { Thread.currentThread().interrupt(); return; }
 				}
-				
-				Iterator<Tuple<ZonedDateTime, Consumer<ZonedDateTime>>> i = once.iterator();
-				while( i.hasNext() )
-				{
-					Tuple<ZonedDateTime, Consumer<ZonedDateTime>> t = i.next();
-					if( t.a.isEqual(now) || t.a.isBefore(now) )
-					{
-						Manager.of(Logger.class).finest(Scheduler.class, "One shot task is executed now");
-						Manager.of(Executor.class).normal(() -> t.b.accept(now));
-						i.remove();
-						continue;
-					}
-					
-					if( next == null || t.a.isBefore(next) )
-						next = t.a;
-				}
-				
-				// this should not happen but we never know
-				if( next != null && next.isBefore(now) )
-				{
-					Manager.of(Logger.class).finest(Scheduler.class, "Next task is past due. Looping now.");
-					continue;
-				}
-				
-				try
-				{
-					synchronized(locker)
-					{
-						if( next == null )
-						{
-							Manager.of(Logger.class).finest(Scheduler.class, "No future tasks to perform. Sleeping until further notice.");
-							locker.wait();
-						}
-						else
-						{
-							long ms = ChronoUnit.MILLIS.between(now, next);
-							if( ms <= 0 ) continue;
-							
-							locker.wait(ms);
-						}
-					}
-				}
-				catch(InterruptedException e) { return; }
 			}
+			finally { Thread.currentThread().setName(threadName); }
 		});
 	
 	private static class Implementation extends Scheduler implements Closeable
@@ -163,6 +172,7 @@ public class DefaultScheduler extends Manager<Scheduler>
 				return;
 			
 			origin.stop();
+			refresh();
 		}
 	}
 	
