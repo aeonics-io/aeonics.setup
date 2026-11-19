@@ -73,6 +73,7 @@ public class DefaultNetwork extends Manager<Network>
 		{
 			try{ /* wait for the background selector task to start */ initialized.await(); }
 			catch(InterruptedException e) { throw new RuntimeException(e); }
+			if( closed ) throw new IOException("The network manager is closed");
 			
 			SocketChannel channel = null;
 			try
@@ -81,7 +82,7 @@ public class DefaultNetwork extends Manager<Network>
 				try { channel.setOption(StandardSocketOptions.SO_REUSEADDR, true); } catch(Exception e) { Manager.of(Logger.class).finest(Network.class, "Socket option SO_REUSEADDR could not be set for {}:{}", remoteAddress, remotePort); }
 				channel.configureBlocking(false);
 				
-				ConnectionImplementation c = new ConnectionImplementation(channel, true);
+				ConnectionImplementation c = new ConnectionImplementation(this, channel, true);
 				
 				if( channel.connect(new InetSocketAddress(remoteAddress, remotePort)) )
 					onConnectable2(c);
@@ -92,9 +93,10 @@ public class DefaultNetwork extends Manager<Network>
 				}
 				return (options == null ? c : securize(c, options));
 			}
-			catch(IOException e)
+			catch(IOException | RuntimeException e)
 			{
-				channel.close();
+				// the channel is not left open, whatever the failure: the selector may be closed meanwhile
+				if( channel != null ) try { channel.close(); } catch(IOException x) { e.addSuppressed(x); }
 				Manager.of(Logger.class).info(Network.class, e);
 				throw e;
 			}
@@ -104,6 +106,7 @@ public class DefaultNetwork extends Manager<Network>
 		{
 			try { /* wait for the background selector task to start */ initialized.await(); }
 			catch(InterruptedException e) { throw new RuntimeException(e); }
+			if( closed ) throw new IOException("The network manager is closed");
 			
 			ServerSocketChannel channel = null;
 			try
@@ -121,10 +124,11 @@ public class DefaultNetwork extends Manager<Network>
 				Manager.of(Logger.class).config(Network.class, "Server listening on {}:{}", localAddress, localPort);
 				return s;
 			}
-			catch(IOException e)
+			catch(IOException | RuntimeException e)
 			{
+				// the channel is not left open, whatever the failure: the selector may be closed meanwhile
+				if( channel != null ) try { channel.close(); } catch(IOException x) { e.addSuppressed(x); }
 				Manager.of(Logger.class).info(Network.class, e);
-				channel.close();
 				throw e;
 			}
 		}
@@ -140,7 +144,17 @@ public class DefaultNetwork extends Manager<Network>
 			if( initialized.getCount() == 0 ) selector.wakeup();
 		}
 		
-		public void close() { task.cancel(); }
+		/**
+		 * Whether this manager is closed: its loop ends and closes every server and connection of this manager, their
+		 * close handlers running on the loop thread; a new server or connection is refused
+		 */
+		private volatile boolean closed = false;
+		
+		public void close()
+		{
+			closed = true;
+			if( initialized.getCount() == 0 ) selector.wakeup();
+		}
 		
 		// =========================================
 		//
@@ -169,7 +183,7 @@ public class DefaultNetwork extends Manager<Network>
 				connectionsEstablished.increment();
 				client.configureBlocking(false);
 				
-				ConnectionImplementation unsecure = new ConnectionImplementation(client, false);
+				ConnectionImplementation unsecure = new ConnectionImplementation(this, client, false);
 				Connection secure = (s.isSecure() ? securize(unsecure, s.security()) : null);
 				
 				Manager.of(Executor.class).io(() -> s.onAccept().trigger(secure == null ? unsecure : secure))
@@ -346,13 +360,14 @@ public class DefaultNetwork extends Manager<Network>
 		{
 			return Manager.of(Executor.class).background(() ->
 			{
-				Thread.currentThread().setName(Thread.currentThread().getName() + " :: Network Manager");
+				String threadName = Thread.currentThread().getName();
+				Thread.currentThread().setName(threadName + " :: Network Manager");
 				try
 				{
 					selector = Selector.open();
 					initialized.countDown();
 					
-					while( !Thread.currentThread().isInterrupted() )
+					while( !closed && !Thread.currentThread().isInterrupted() )
 						selector.select(this::onSelect);
 				}
 				catch(Exception e)
@@ -361,6 +376,8 @@ public class DefaultNetwork extends Manager<Network>
 				}
 				finally
 				{
+					// the servers and connections are closed with their close handlers, the connections no longer read
+					// (the peer ended its input) included
 					if( selector != null )
 					{
 						try
@@ -368,13 +385,25 @@ public class DefaultNetwork extends Manager<Network>
 							for( SelectionKey k : selector.keys() )
 							{
 								k.cancel();
-								try { k.channel().close(); } catch(Exception e) { /* ignore */ }
+								try
+								{
+									if( k.attachment() instanceof Closeable ) ((Closeable) k.attachment()).close();
+									else k.channel().close();
+								}
+								catch(Exception e) { /* ignore */ }
 							}
 						}
 						catch(Exception e) { /* ignore */ }
 						
 						try { selector.close(); } catch(Exception e) { /* ignore */ }
 					}
+					// the list is shared by every manager instance: only the connections of this one are closed
+					for( WeakReference<ConnectionImplementation> w : cnx )
+					{
+						ConnectionImplementation c = w == null ? null : w.get();
+						if( c != null && c.owner == this ) try { c.close(); } catch(Exception e) { /* ignore */ }
+					}
+					Thread.currentThread().setName(threadName);
 				}
 			});
 		}
@@ -445,8 +474,14 @@ public class DefaultNetwork extends Manager<Network>
 		private long localBytesWritten = 0;
 		private long createdAt = System.currentTimeMillis();
 		
-		public ConnectionImplementation(SocketChannel channel, boolean clientMode)
+		/**
+		 * The network manager this connection belongs to: closing that manager closes it
+		 */
+		private final Implementation owner;
+		
+		public ConnectionImplementation(Implementation owner, SocketChannel channel, boolean clientMode)
 		{
+			this.owner = owner;
 			this.channel.set(channel);
 			this.clientMode = clientMode;
 			cnx.add(new WeakReference<>(this));
@@ -1181,8 +1216,11 @@ public class DefaultNetwork extends Manager<Network>
 			this.security = security;
 		}
 		
+		private final AtomicBoolean closed = new AtomicBoolean(false);
+		
 		public void close() throws IOException
 		{
+			if( !closed.compareAndSet(false, true) ) return;
 			try
 			{
 				SelectableChannel c = channel.getAndSet(null);
