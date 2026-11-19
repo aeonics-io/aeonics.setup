@@ -206,9 +206,13 @@ public class DefaultSnapshot extends Manager<Snapshot>
 					}
 					finally
 					{
-						endRestore();
-						afterRestoreCallback.trigger(snapshot);
-						thread.setName(threadName);
+						// the restore lasts until the after restore handlers have run
+						try { afterRestoreCallback.trigger(snapshot); }
+						finally
+						{
+							endRestore();
+							thread.setName(threadName);
+						}
 					}
 				});
 			}
