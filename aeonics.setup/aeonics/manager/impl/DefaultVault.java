@@ -266,7 +266,9 @@ public class DefaultVault extends Manager<Vault>
 				{
 					if( !(Manager.of(Vault.class) instanceof Implementation) ) return;
 					if( data == null || !data.isMap() || !data.isMap("vault") ) return;
-					// a vault storage is outside snapshots: the vault follows its storage
+					// a vault storage is outside snapshots: the vault follows its storage. The storage setting read here is the
+					// restored one: the setup plugin registers its configuration restore handler before it creates the vault,
+					// and the handlers run in the order they were registered
 					if( Registry.of(Storage.class).get(Manager.of(Config.class).get(Vault.class, "storage").asString()) != null ) return;
 					
 					// the vault becomes the one of the snapshot, an empty one included
