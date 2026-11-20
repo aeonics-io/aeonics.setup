@@ -118,7 +118,7 @@ public class DefaultNetwork extends Manager<Network>
 				
 				ServerImplementation s = new ServerImplementation(channel, options);
 				
-				channel.register(selector, SelectionKey.OP_ACCEPT, s);
+				s.key = channel.register(selector, SelectionKey.OP_ACCEPT, s);
 				selector.wakeup();
 				Manager.of(Logger.class).config(Network.class, "Server listening on {}:{}", localAddress, localPort);
 				return s;
@@ -416,11 +416,11 @@ public class DefaultNetwork extends Manager<Network>
 	{
 		return super.template()
 			.summary("Non-blocking network manager")
-			.description("This network manager will keep track of all listening and established connections in a non-blocking efficient manner and will defer"
+			.description("This network manager will keep track of all listening and established connections in a non-blocking efficient manner and will defer "
 				+ "processing of reads and writes to the Execution manager. Connections can be secured with TLS.")
 			.config(Network.class, new Parameter("timeout")
 				.summary("Default network idle timeout")
-				.description("This configuration parameter defines the priod of time in milliseconds after which an idle network connection is considered inactive ans should be forcibly closed.")
+				.description("This configuration parameter defines the period of time in milliseconds after which an idle network connection is considered inactive and should be forcibly closed.")
 				.rule(Parameter.Rule.DIGIT)
 				.format(Parameter.Format.NUMBER)
 				.optional(true)
@@ -1217,6 +1217,11 @@ public class DefaultNetwork extends Manager<Network>
 		
 		private final AtomicBoolean closed = new AtomicBoolean(false);
 		
+		/**
+		 * The registration of this server with the selector
+		 */
+		private volatile SelectionKey key = null;
+		
 		public void close() throws IOException
 		{
 			if( !closed.compareAndSet(false, true) ) return;
@@ -1227,6 +1232,9 @@ public class DefaultNetwork extends Manager<Network>
 			}
 			finally
 			{
+				// the system frees the port of a registered channel at the next selection: wake the selector for it
+				SelectionKey k = key;
+				if( k != null ) k.selector().wakeup();
 				onClose().trigger();
 			}
 		}
