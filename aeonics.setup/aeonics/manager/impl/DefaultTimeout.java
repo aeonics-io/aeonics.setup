@@ -4,6 +4,7 @@ import java.io.Closeable;
 import java.util.Iterator;
 import java.util.Queue;
 import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Supplier;
 
 import aeonics.manager.Executor;
@@ -33,8 +34,15 @@ public class DefaultTimeout extends Manager<Timeout>
 			if( tracker != null ) targets.remove(tracker);
 		}
 		
+		/**
+		 * Whether a refresh came since the loop started its current pass: the loop then runs a new pass instead of
+		 * waiting, so a refresh made while it inspects the trackers is not missed
+		 */
+		private final AtomicBoolean pending = new AtomicBoolean(false);
+		
 		public void refresh()
 		{
+			pending.set(true);
 			synchronized(locker)
 			{
 				locker.notifyAll();
@@ -68,6 +76,7 @@ public class DefaultTimeout extends Manager<Timeout>
 				{
 					while( running() )
 					{
+						pending.set(false);
 						long at = -1;
 						
 						Iterator<Tracker<?>> i = targets.iterator();
@@ -105,8 +114,8 @@ public class DefaultTimeout extends Manager<Timeout>
 						{
 							synchronized(locker)
 							{
-								// checked again under the lock: a close in between notifies before this wait
-								if( !running() ) continue;
+								// checked again under the lock: a close or a refresh in between notifies before this wait
+								if( !running() || pending.get() ) continue;
 								if( at < 0 )
 								{
 									Manager.of(Logger.class).finest(Timeout.class, "No future elements to watch. Sleeping until further notice.");
