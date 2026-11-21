@@ -420,7 +420,8 @@ public class DefaultNetwork extends Manager<Network>
 				+ "processing of reads and writes to the Execution manager. Connections can be secured with TLS.")
 			.config(Network.class, new Parameter("timeout")
 				.summary("Default network idle timeout")
-				.description("This configuration parameter defines the period of time in milliseconds after which an idle network connection is considered inactive and should be forcibly closed.")
+				.description("This configuration parameter defines the period of time in milliseconds after which an idle network connection is considered inactive and should be forcibly closed. "
+					+ "Data read or written is activity. A new connection gets at most 5 seconds before its first activity, or this period when shorter. A period below 10 milliseconds is raised to 10 milliseconds.")
 				.rule(Parameter.Rule.DIGIT)
 				.format(Parameter.Format.NUMBER)
 				.optional(true)
@@ -729,7 +730,7 @@ public class DefaultNetwork extends Manager<Network>
 		 */
 		private volatile boolean active = false;
 		
-		private long ttl = Manager.of(Config.class).get(Network.class, "timeout").asLong();
+		private long ttl = Math.max(Manager.of(Config.class).get(Network.class, "timeout").asLong(), 10);
 	}
 	
 	private static class SecureConnectionImplementation implements Connection
