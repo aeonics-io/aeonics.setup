@@ -1,6 +1,7 @@
 package local;
 
 import java.io.Closeable;
+import java.util.Collection;
 import java.util.HashSet;
 import java.util.Set;
 
@@ -26,6 +27,7 @@ import aeonics.manager.impl.DefaultTranslator;
 import aeonics.manager.impl.DefaultVault;
 import aeonics.template.Factory;
 import aeonics.template.Parameter;
+import aeonics.template.Relationship;
 import aeonics.util.Hardware;
 import aeonics.util.Json;
 import aeonics.util.Snapshotable.SnapshotMode;
@@ -584,33 +586,71 @@ public class Main extends Plugin
 	}
 	
 	/**
-	 * Returns the update entry of a snapshot to restore an entity as it was: a parameter whose value is the current
-	 * default of its definition is left without a value, so that the default keeps applying, any other value is set
-	 * as is, an earlier default included.
+	 * Returns the update entry of a snapshot to restore an entity as it was: a parameter, of the entity or of a
+	 * relation link, whose value is the current default of its definition is left without a value, so that the
+	 * default keeps applying, any other value is set as is, an earlier default included.
 	 * @param entry the update entry of the snapshot
 	 * @param existing the entity it updates
 	 * @return the entry to update the entity with
 	 */
 	private static Data asIs(Data entry, Entity existing)
 	{
-		if( !entry.isMap("parameters") ) return entry;
-		Data parameters = Data.map();
-		entry.get("parameters").entrySet().forEach((p) -> parameters.put(p.getKey(), p.getValue()));
-		for( Parameter definition : existing.template().parameters() )
-		{
-			if( !parameters.containsKey(definition.name()) ) continue;
-			Data value = parameters.get(definition.name());
-			// a JSON parameter may be held as its text: compared as the value it describes
-			if( definition.format().equals(Parameter.Format.JSON) && value != null && value.isString() )
-				try { value = Json.decode(value.asString()); } catch(Exception e) { /* compared as text */ }
-			Data fallback = definition.defaultValue();
-			if( value != null && !value.isNull() && fallback != null && !fallback.isNull()
-				&& Json.encode(value).equals(Json.encode(fallback)) )
-				parameters.put(definition.name(), (Object) null);
-		}
 		Data copy = Data.map();
 		entry.entrySet().forEach((e) -> copy.put(e.getKey(), e.getValue()));
-		return copy.put("parameters", parameters);
+		if( entry.isMap("parameters") )
+			copy.put("parameters", withoutDefaults(entry.get("parameters"), existing.template().parameters()));
+		if( entry.isMap("relationships") )
+		{
+			Data relationships = Data.map();
+			entry.get("relationships").entrySet().forEach((r) -> relationships.put(r.getKey(), r.getValue()));
+			for( Relationship definition : existing.template().relationships() )
+			{
+				if( !relationships.isList(definition.name()) ) continue;
+				Data links = Data.list();
+				for( Data link : relationships.get(definition.name()) )
+					links.add(link.isMap() ? withoutDefaults(link, definition.parameters().values()) : link);
+				relationships.put(definition.name(), links);
+			}
+			copy.put("relationships", relationships);
+		}
+		return copy;
+	}
+	
+	/**
+	 * Returns a copy of the values in which a value equal to the current default of its definition is left without
+	 * a value.
+	 * @param values the values by parameter name
+	 * @param definitions the parameter definitions
+	 * @return the copy of the values
+	 */
+	private static Data withoutDefaults(Data values, Collection<Parameter> definitions)
+	{
+		Data copy = Data.map();
+		values.entrySet().forEach((p) -> copy.put(p.getKey(), p.getValue()));
+		for( Parameter definition : definitions )
+		{
+			if( !copy.containsKey(definition.name()) ) continue;
+			Data value = described(definition, copy.get(definition.name()));
+			Data fallback = described(definition, definition.defaultValue());
+			if( value != null && !value.isNull() && fallback != null && !fallback.isNull()
+				&& Json.encode(value).equals(Json.encode(fallback)) )
+				copy.put(definition.name(), (Object) null);
+		}
+		return copy;
+	}
+	
+	/**
+	 * Returns the value a JSON parameter describes when it is held as its text, any other value as is: values are
+	 * compared as what they describe.
+	 * @param definition the parameter definition
+	 * @param value the value, may be null
+	 * @return the value it describes
+	 */
+	private static Data described(Parameter definition, Data value)
+	{
+		if( value == null || !value.isString() || !definition.format().equals(Parameter.Format.JSON) ) return value;
+		try { return Json.decode(value.asString()); }
+		catch(Exception e) { return value; }
 	}
 	
 	private void setupLoggerFlow()
