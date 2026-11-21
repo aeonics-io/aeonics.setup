@@ -220,10 +220,16 @@ public class DefaultNetwork extends Manager<Network>
 				Manager.of(Logger.class).finer(Network.class, "Connection established between {}:{} and {}:{}", localAddress, localPort, remoteAddress, remotePort);
 				c.connected.countDown();
 				
-				SelectionKey key = channel.register(selector, SelectionKey.OP_READ, c);
-				c.key(key);
+				// the pause state is part of the registration, so a connection paused when accepted is never read
+				SelectionKey key;
+				synchronized(c)
+				{
+					key = channel.register(selector, c.paused ? 0 : SelectionKey.OP_READ, c);
+					c.key(key);
+				}
 				selector.wakeup();
-				onReadable2(c, key);
+				// the data that came before the registration is read now
+				if( !c.paused ) onReadable2(c, key);
 			}
 			catch(Exception e)
 			{
@@ -242,7 +248,19 @@ public class DefaultNetwork extends Manager<Network>
 			onReadable2(c, key);
 		}
 		
+		/**
+		 * Reads a connection, one thread at a time: the selector thread and the thread that accepted it may both come.
+		 * The one that finds it being read leaves: the reader empties the channel, and the selector reports what comes
+		 * after again.
+		 */
 		private void onReadable2(ConnectionImplementation c, SelectionKey key)
+		{
+			if( !c.reading.tryLock() ) return;
+			try { read(c, key); }
+			finally { c.reading.unlock(); }
+		}
+		
+		private void read(ConnectionImplementation c, SelectionKey key)
 		{
 			SocketChannel channel = c.channel();
 			if( channel == null || !channel.isConnected() ) return;
@@ -518,6 +536,11 @@ public class DefaultNetwork extends Manager<Network>
 		public boolean hasNext() { return !fifo.isEmpty(); }
 		
 		volatile boolean paused = false;
+		
+		/**
+		 * Held while the connection is read
+		 */
+		final ReentrantLock reading = new ReentrantLock();
 		private SelectionKey key = null;
 		
 		/**

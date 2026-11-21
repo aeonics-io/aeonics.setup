@@ -27,6 +27,7 @@ import aeonics.manager.impl.DefaultVault;
 import aeonics.template.Factory;
 import aeonics.template.Parameter;
 import aeonics.util.Hardware;
+import aeonics.util.Json;
 import aeonics.util.Snapshotable.SnapshotMode;
 
 public class Main extends Plugin
@@ -562,7 +563,7 @@ public class Main extends Plugin
 								if( existing.snapshotMode() != SnapshotMode.UPDATE )
 									throw new IllegalStateException("Snapshot mode mismatch for entity " + entity);
 								else
-									existing.template().update(entity, existing);
+									existing.template().update(asIs(entity, existing), existing);
 								break;
 							}
 							case NONE:
@@ -580,6 +581,36 @@ public class Main extends Plugin
 				});
 			});
 		}
+	}
+	
+	/**
+	 * Returns the update entry of a snapshot to restore an entity as it was: a parameter whose value is the current
+	 * default of its definition is left without a value, so that the default keeps applying, any other value is set
+	 * as is, an earlier default included.
+	 * @param entry the update entry of the snapshot
+	 * @param existing the entity it updates
+	 * @return the entry to update the entity with
+	 */
+	private static Data asIs(Data entry, Entity existing)
+	{
+		if( !entry.isMap("parameters") ) return entry;
+		Data parameters = Data.map();
+		entry.get("parameters").entrySet().forEach((p) -> parameters.put(p.getKey(), p.getValue()));
+		for( Parameter definition : existing.template().parameters() )
+		{
+			if( !parameters.containsKey(definition.name()) ) continue;
+			Data value = parameters.get(definition.name());
+			// a JSON parameter may be held as its text: compared as the value it describes
+			if( definition.format().equals(Parameter.Format.JSON) && value != null && value.isString() )
+				try { value = Json.decode(value.asString()); } catch(Exception e) { /* compared as text */ }
+			Data fallback = definition.defaultValue();
+			if( value != null && !value.isNull() && fallback != null && !fallback.isNull()
+				&& Json.encode(value).equals(Json.encode(fallback)) )
+				parameters.put(definition.name(), (Object) null);
+		}
+		Data copy = Data.map();
+		entry.entrySet().forEach((e) -> copy.put(e.getKey(), e.getValue()));
+		return copy.put("parameters", parameters);
 	}
 	
 	private void setupLoggerFlow()
