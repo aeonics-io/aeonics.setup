@@ -485,8 +485,8 @@ public class DefaultNetwork extends Manager<Network>
 			this.clientMode = clientMode;
 			cnx.add(new WeakReference<>(this));
 			
-			// time to first activity is limited to 5sec (or the ttl when shorter) so we decrease the 'lastActivity' accordingly
-			lastActivity = System.currentTimeMillis() - Math.max(0, ttl-5000);
+			created = System.currentTimeMillis();
+			firstActivity();
 			Manager.of(Timeout.class).refresh();
 		}
 		
@@ -629,7 +629,24 @@ public class DefaultNetwork extends Manager<Network>
 
 		public boolean isSecure() { return false; }
 		
-		public void timeout(long ms) { ttl = Math.max(ms, 10); Manager.of(Timeout.class).refresh(); }
+		public void timeout(long ms)
+		{
+			ttl = Math.max(ms, 10);
+			// before any activity, the time to the first activity follows the new timeout; an activity that comes
+			// meanwhile is kept (it marks itself active before it records its time)
+			if( !active )
+			{
+				firstActivity();
+				if( active ) lastActivity = System.currentTimeMillis();
+			}
+			Manager.of(Timeout.class).refresh();
+		}
+		
+		/**
+		 * Limits the time to the first activity to 5 seconds, or the timeout when shorter, by moving the last activity
+		 * back from the creation of the connection
+		 */
+		private void firstActivity() { lastActivity = created - Math.max(0, ttl-5000); }
 		
 		public String clientIp()
 		{
@@ -696,7 +713,21 @@ public class DefaultNetwork extends Manager<Network>
 		
 		private volatile long lastActivity = System.currentTimeMillis();
 		
-		public void resetTimeout() { lastActivity = System.currentTimeMillis(); }
+		public void resetTimeout()
+		{
+			active = true;
+			lastActivity = System.currentTimeMillis();
+		}
+		
+		/**
+		 * When the connection was created
+		 */
+		private final long created;
+		
+		/**
+		 * Whether the connection had any activity yet
+		 */
+		private volatile boolean active = false;
 		
 		private long ttl = Manager.of(Config.class).get(Network.class, "timeout").asLong();
 	}
