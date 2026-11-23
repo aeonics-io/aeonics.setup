@@ -297,8 +297,9 @@ public class Main extends Plugin
 		{
 			Manager.of(Logger.class).config(Security.class, "Setting default security settings");
 			
-			User.Type user = new User().template().create(Data.map().put("id", "10000000-1a00000000000000").put("parameters", Data.map().put("login", Manager.of(Config.class).get(Security.class, "defaultadmin")).put("active", true)))
-				.name("Admin User")
+			User.Type user = new User().template().create(Data.map().put("id", "10000000-1a00000000000000")
+					.put("name", Manager.of(Config.class).get(Security.class, "defaultadmin"))
+					.put("parameters", Data.map().put("display_name", "Admin User").put("active", true)))
 				.addRelation("roles", Role.SUPERADMIN)
 				.addRelation("groups", Group.ADMINISTRATORS)
 				.<User.Type>cast()
@@ -321,15 +322,15 @@ public class Main extends Plugin
 				// CAUTION : this is on purpose, send it to the console and NOT to the logger
 				System.out.println("****** CAUTION ******");
 				System.out.println("No default admin user hash/salt were provided. A new password was generated:");
-				System.out.println("\tUsername: " + user.login());
+				System.out.println("\tUsername: " + user.name());
 				System.out.println("\tPassword: " + password);
 				System.out.println("To reuse this password without snapshot, set these environment variables:");
-				System.out.println("\tAEONICS_MANAGER_SECURITY__DEFAULTADMIN=" + user.login());
+				System.out.println("\tAEONICS_MANAGER_SECURITY__DEFAULTADMIN=" + user.name());
 				System.out.println("\tAEONICS_SECURITY_ADMIN_HASH=" + adminHash);
 				System.out.println("\tAEONICS_SECURITY_ADMIN_SALT=" + adminSalt);
 			}
 			
-			Data context = Data.map().put("username", user.login()).put("hash", adminHash).put("salt", adminSalt);
+			Data context = Data.map().put("username", user.name()).put("hash", adminHash).put("salt", adminSalt);
 			adminHash = null; adminSalt = null;
 			
 			if( this.adminMfa != null )
