@@ -41,9 +41,15 @@ public class DefaultConfig extends Manager<Config>
 			}
 			
 			/**
-			 * The value watchers are told: the value set, or the default value, or null once removed
+			 * The value watchers are told, the one a read returns: the value set or the default value, resolved, or
+			 * null once removed or when there is neither
 			 */
-			private Data current() { return removed ? null : value != null ? value : parameter.defaultValue(); }
+			private Data current()
+			{
+				if( removed ) return null;
+				Data v = value != null ? value : parameter.defaultValue();
+				return v == null ? null : parameter.resolve(v, null);
+			}
 			
 			/**
 			 * Whether the parameter is known: declared or with a value, not only watched
