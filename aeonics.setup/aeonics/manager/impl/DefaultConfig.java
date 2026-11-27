@@ -148,12 +148,9 @@ public class DefaultConfig extends Manager<Config>
 				if( value != null )
 				{
 					boolean valid = true;
-					if( parameter.format().equals(Parameter.Format.JSON) && value.isString() )
-					{
-						// a text that is not valid JSON is refused, as a set refuses it
-						try { value = Json.decode(value.asString()); }
-						catch(Exception e) { valid = false; }
-					}
+					// a text that is not valid JSON is refused, as a set refuses it
+					try { value = parameter.decode(value); }
+					catch(Exception e) { valid = false; }
 					
 					if( !valid || !parameter.validate(value) )
 					{
@@ -219,9 +216,9 @@ public class DefaultConfig extends Manager<Config>
 				
 				// no value clears the value set: the default applies, and must be accepted
 				if( data == null || data.isNull() ) data = null;
-				else if( parameter.format().equals(Parameter.Format.JSON) && data.isString() )
+				else
 				{
-					try { data = Json.decode(data.asString()); }
+					try { data = parameter.decode(data); }
 					catch(Exception e) { throw new IllegalArgumentException("Invalid value for parameter " + key + ": not a JSON value"); }
 				}
 				
