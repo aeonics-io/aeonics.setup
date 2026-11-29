@@ -204,7 +204,7 @@ public class DefaultConfig extends Manager<Config>
 			String key = implodeName(type, name);
 			Data data = Data.of(value);
 			Entry entry;
-			Data old, after;
+			Data old, previous, after;
 			long version;
 			synchronized(lock)
 			{
@@ -230,12 +230,14 @@ public class DefaultConfig extends Manager<Config>
 					store.put(key, entry);
 				}
 				old = before.value;
+				previous = before.current();
 				State state = new State(parameter, before.declared, data, false);
 				version = change(entry, state);
 				after = state.current();
 			}
 			
-			notify(key, entry, version, after);
+			// the value is stored, but the watchers are only told a change of the value a read returns
+			if( !same(previous, after) ) notify(key, entry, version, after);
 			return old;
 		}
 
