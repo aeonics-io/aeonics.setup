@@ -158,11 +158,12 @@ public class DefaultConfig extends Manager<Config>
 				}
 				
 				State state = new State(parameter, true, value, false);
-				version = change(entry, state);
 				after = state.current();
 				
-				// the watchers are told when the value they see changes: a decoded or refused value, or another default
-				if( same(before.current(), after) ) return;
+				// the watchers are told when the value they see changes: a decoded or refused value, or another default.
+				// An unchanged value keeps the version, so that a notification in progress does not tell it again
+				if( same(before.current(), after) ) { entry.state = state; return; }
+				version = change(entry, state);
 			}
 			notify(key, entry, version, after);
 		}
@@ -232,12 +233,15 @@ public class DefaultConfig extends Manager<Config>
 				old = before.value;
 				previous = before.current();
 				State state = new State(parameter, before.declared, data, false);
-				version = change(entry, state);
 				after = state.current();
+				
+				// the value is stored, but the watchers are only told a change of the value a read returns: an unchanged
+				// one keeps the version, so that a notification in progress does not tell it again
+				if( same(previous, after) ) { entry.state = state; return old; }
+				version = change(entry, state);
 			}
 			
-			// the value is stored, but the watchers are only told a change of the value a read returns
-			if( !same(previous, after) ) notify(key, entry, version, after);
+			notify(key, entry, version, after);
 			return old;
 		}
 
