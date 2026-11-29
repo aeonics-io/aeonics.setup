@@ -41,14 +41,12 @@ public class DefaultConfig extends Manager<Config>
 			}
 			
 			/**
-			 * The value watchers are told, the one a read returns: the value set or the default value, resolved, or
-			 * null once removed or when there is neither
+			 * The value watchers are told, the one a read returns: the value set or the default value, resolved, an
+			 * empty value when there is neither, or null once removed
 			 */
 			private Data current()
 			{
-				if( removed ) return null;
-				Data v = value != null ? value : parameter.defaultValue();
-				return v == null ? null : parameter.resolve(v, null);
+				return removed ? null : parameter.resolve(value, null);
 			}
 			
 			/**
