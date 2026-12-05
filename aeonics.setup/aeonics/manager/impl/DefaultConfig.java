@@ -1,7 +1,6 @@
 package aeonics.manager.impl;
 
 import java.util.HashMap;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
@@ -79,7 +78,7 @@ public class DefaultConfig extends Manager<Config>
 		 */
 		private static Parameter undeclared(String name)
 		{
-			return new Parameter(name.toLowerCase(Locale.ROOT).replace('_', '.')).optional(true).snapshotable(false);
+			return new Parameter(sanitize(name)).optional(true).snapshotable(false);
 		}
 		
 		/**
@@ -192,6 +191,14 @@ public class DefaultConfig extends Manager<Config>
 			
 			Entry entry = store.get(implodeName(type, name));
 			return entry != null && entry.state.known();
+		}
+
+		public boolean declared(String type, String name)
+		{
+			if( type == null || type.isBlank() || name == null || name.isBlank() ) return false;
+			
+			Entry entry = store.get(implodeName(type, name));
+			return entry != null && entry.state.declared;
 		}
 
 		public Data set(String type, String name, Object value)
