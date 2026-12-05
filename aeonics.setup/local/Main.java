@@ -31,6 +31,7 @@ import aeonics.template.Relationship;
 import aeonics.util.Hardware;
 import aeonics.util.Json;
 import aeonics.util.Snapshotable.SnapshotMode;
+import aeonics.util.Tuples.Tuple;
 
 public class Main extends Plugin
 {
@@ -516,7 +517,10 @@ public class Main extends Plugin
 				try
 				{
 					// the snapshot holds this parameter: a refused value is kept, not cleared below
-					restored.add(Config.implodeName(Config.explodeName(entry.asString("name"))));
+					Tuple<String, String> name = Config.explodeName(entry.asString("name"));
+					restored.add(Config.implodeName(name));
+					// a parameter no loaded plugin declares stays declared, so that its value stays in snapshots
+					if( !c.declared(name.a, name.b) ) c.declare(name.a, new Parameter(name.b).optional(true));
 					c.set(entry.asString("name"), entry.get("value"));
 				}
 				catch(IllegalArgumentException e) { Manager.of(Logger.class).warning(Snapshot.class, "Configuration value not restored, {}: the current value is kept", e.getMessage()); }
