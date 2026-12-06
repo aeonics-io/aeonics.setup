@@ -350,7 +350,7 @@ public class DefaultSecurity extends Manager<Security>
 			if( userId == null || userId.isBlank() ) return;
 			if( User.ANONYMOUS.id().equals(userId) || User.SYSTEM.id().equals(userId) ) return;
 
-			Manager.of(Logger.class).log(Logger.WARNING+1, Security.class, "Failed authentication attempt for " + userId);
+			Manager.of(Logger.class).audit(Security.class, "Authentication failed for {}", userName(userId));
 
 			throttle.compute(userId, (key, current) ->
 			{
@@ -362,7 +362,7 @@ public class DefaultSecurity extends Manager<Security>
 				if( attempts > THROTTLE_FREE_FAILURES )
 				{
 					lockUntil = now + Math.min((attempts - THROTTLE_FREE_FAILURES) * THROTTLE_STEP, THROTTLE_MAX);
-					Manager.of(Logger.class).warning(Security.class, "Authentication throttled for user " + userId);
+					Manager.of(Logger.class).audit(Security.class, "Authentication locked for {} after {} failures", userName(userId), attempts);
 				}
 
 				return Triple.of(attempts, lockUntil, now + THROTTLE_MAX);
@@ -380,8 +380,17 @@ public class DefaultSecurity extends Manager<Security>
 			if( userId == null || userId.isBlank() ) return;
 			if( User.ANONYMOUS.id().equals(userId) || User.SYSTEM.id().equals(userId) ) return;
 			
-			Manager.of(Logger.class).log(Logger.FINE+1, Security.class, "Authentication success for " + userId);
+			Manager.of(Logger.class).audit(Security.class, "Authentication succeeded for {}", userName(userId));
 			throttle.remove(userId);
+		}
+		
+		/**
+		 * The name of a user for the audit lines, its id when the user is unknown
+		 */
+		private static String userName(String userId)
+		{
+			User.Type user = Registry.of(User.class).get(userId);
+			return user == null ? userId : user.name();
 		}
 
 		// =========================================
