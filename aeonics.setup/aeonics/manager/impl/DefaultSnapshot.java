@@ -490,7 +490,8 @@ public class DefaultSnapshot extends Manager<Snapshot>
 			.summary("Persistent snapshot")
 			.description("Manages system snapshots in a specified local directory and stores data as separate JSON files for each plugin. "
 				+ "When a snapshot key is given at creation (AEONICS_SECURITY_SNAPSHOT_KEY), every file is encrypted with it, "
-				+ "and only snapshots encrypted with the same key are restored. Without a key, snapshots are written in plain text, "
+				+ "and only snapshots encrypted with the same key are restored. The setup generates one at the first boot of an "
+				+ "installation when none is given. Without a key, snapshots are written in plain text, "
 				+ "and encrypted ones cannot be restored. The encryption key is derived with the password hash, its rounds and pepper "
 				+ "as given at start: changing them makes the encrypted snapshots unreadable, as it does the passwords. "
 				+ "A download is written again for the transfer, encrypted with a key chosen for it or in plain text, and an upload "
