@@ -256,8 +256,7 @@ public class DefaultSecurity extends Manager<Security>
 		{
 			try
 			{
-				int rounds = Manager.of(Config.class).get(Security.class, "hash.rounds").asInt();
-				if( rounds < 10_000 ) rounds = 100_000;
+				int rounds = rounds();
 
 				// each byte becomes one char (0 to 255): PBKDF2 then encodes the chars as UTF-8, so a byte above 0x7F
 				// counts as two bytes, which stays one to one: two different inputs never give the same password
@@ -700,6 +699,18 @@ public class DefaultSecurity extends Manager<Security>
 				return Long.MAX_VALUE / 2;
 			}
 		};
+	}
+	
+	/**
+	 * Returns the number of password hash iterations in effect: the configured value, or 100000 when it is below 10000.
+	 * The password hashes, and the snapshot key derived with the password hash, can only be computed again with the
+	 * same value.
+	 * @return the number of iterations the password hash uses
+	 */
+	public static int rounds()
+	{
+		int rounds = Manager.of(Config.class).get(Security.class, "hash.rounds").asInt();
+		return rounds < 10_000 ? 100_000 : rounds;
 	}
 	
 	protected Class<? extends DefaultSecurity.Implementation> defaultTarget() { return DefaultSecurity.Implementation.class; }
