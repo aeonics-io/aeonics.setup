@@ -277,7 +277,7 @@ public class Main extends Plugin
 	 * Generates the boot secrets not given, on the first boot, for the managers this plugin creates with them: the
 	 * hash pepper, the vault salt and the snapshot key, so that every installation hashes, protects its vault and
 	 * encrypts its snapshots from the start. The admin multifactor secret is not generated: the admin can enroll
-	 * later. The default admin password is generated with the default security settings.
+	 * later. The default admin password is generated later, when the default security settings are set.
 	 */
 	private void generate()
 	{
